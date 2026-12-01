@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import gzip
 import ipaddress
 import os
 import tempfile
@@ -9,6 +11,7 @@ import threading
 import time
 from html import escape
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -16,13 +19,13 @@ from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import ValidationError
 from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect
 from starlette.staticfiles import StaticFiles
 
-from askwol import progress, usage
+from askwol import progress, result_cache, usage
 from askwol.agent_api import (
     ApiError,
     ApiValidationError,
@@ -32,6 +35,12 @@ from askwol.agent_api import (
 )
 from askwol.branding import STATIC_DIR
 from askwol.checks import render_checks_api_description
+from askwol.example_ontologies import (
+    SAMPLE_CACHE_KEY,
+    SAMPLE_FILENAME,
+    SAMPLE_URL_PATH,
+    sample_ontology_path,
+)
 from askwol.input_utils import (
     RDF_FORMAT_SUFFIXES,
     InputError,
@@ -42,10 +51,10 @@ from askwol.input_utils import (
 from askwol.input_utils import (
     github_raw_url as _github_raw_url,
 )
-from askwol.models import InputDiagnostic, ValidationReport
+from askwol.models import InputDiagnostic, Status, ValidationReport
 from askwol.network import MAX_SOURCE_BYTES
 from askwol.report_html import render_report
-from askwol.resolver import block_private_network_requests
+from askwol.resolver import NOT_HTTP_IMPORT, block_private_network_requests
 from askwol.stats_web import create_stats_router
 from askwol.templates import GUIDE_HTML, UPLOAD_HTML
 from askwol.validation_runner import (
@@ -298,6 +307,11 @@ async def validate_get(request: Request, url: str | None = None):
             "<p>Too many requests. Please wait a minute and try again.</p>",
             status_code=429,
         )
+    elif _is_own_sample_url(request, source):
+        try:
+            response = await _sample_report(request, client_ip)
+        except ClientDisconnectedError:
+            return _abandoned_response()
     else:
         try:
             with progress.track(client_ip, source, steps=progress.URL_FLOW):
@@ -312,8 +326,82 @@ async def validate_get(request: Request, url: str | None = None):
         duration_ms=int((time.perf_counter() - started) * 1000),
         ip=client_ip,
     )
-    # Shared links must always re-validate rather than serve a stale copy,
-    # and shouldn't accumulate in search engines as if they were content pages.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Robots-Tag"] = "noindex"
+    return response
+
+
+@app.get("/ontologies/sample.ttl", include_in_schema=False)
+async def sample_ontology_file():
+    """Serve the bundled sample ontology."""
+    return FileResponse(sample_ontology_path(), media_type="text/turtle")
+
+
+def _is_own_sample_url(request: Request, url: str) -> bool:
+    """True when this URL is this instance's own sample."""
+    try:
+        submitted = urlsplit(url)
+    except ValueError:
+        return False
+    own = urlsplit(str(request.base_url))
+    return (
+        submitted.scheme in ("http", "https")
+        and submitted.netloc == own.netloc
+        and submitted.path == f"{ROOT_PATH}/{SAMPLE_URL_PATH}"
+    )
+
+
+async def _sample_report(request: Request, client_ip: str | None):
+    """Validate the bundled sample, from the cache when unchanged."""
+    content = sample_ontology_path().read_bytes()
+    content_digest = result_cache.digest(content)
+    cached = result_cache.load(
+        SAMPLE_CACHE_KEY, content_digest=content_digest, root_path=ROOT_PATH,
+    )
+    if cached is not None:
+        return HTMLResponse(cached)
+
+    async def produce() -> _Validated:
+        with tempfile.NamedTemporaryFile(suffix=".ttl", delete=False) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        validated = await _run_validation(tmp_path, SAMPLE_FILENAME)
+        _store_report(
+            SAMPLE_CACHE_KEY, validated,
+            content_digest=content_digest, ttl=validated.cache_ttl,
+        )
+        return validated
+
+    with progress.track(client_ip, SAMPLE_FILENAME, steps=progress.UPLOAD_FLOW):
+        validated = await _unless_client_disconnects(
+            request, _validated_once(_shared_key(SAMPLE_CACHE_KEY, content_digest), produce),
+        )
+    return _report_response(validated)
+
+
+@app.get("/validate/sample", include_in_schema=False)
+async def validate_sample(request: Request):
+    """Report on the sample ontology that ships with askwol."""
+    started = time.perf_counter()
+    client_ip = _client_ip(request)
+
+    if _rate_limited(client_ip):
+        response = HTMLResponse(
+            _apply_prefix(_owl_message_html(RATE_LIMIT_MESSAGE)), status_code=429,
+        )
+    else:
+        try:
+            response = await _sample_report(request, client_ip)
+        except ClientDisconnectedError:
+            return _abandoned_response()
+
+    usage.record(
+        "validate",
+        source=SAMPLE_FILENAME,
+        status=str(response.status_code),
+        duration_ms=int((time.perf_counter() - started) * 1000),
+        ip=client_ip,
+    )
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Robots-Tag"] = "noindex"
     return response
@@ -422,6 +510,19 @@ def _input_error_report(source: str, exc: Exception) -> ValidationReport:
     return ValidationReport(file=source, parse_errors=[diagnostic.message], input_error=diagnostic)
 
 
+def _kept_report(html: str, stored_at: float) -> str:
+    """Report from an earlier check, with a notice and its date."""
+    if stored_at:
+        made = datetime.fromtimestamp(stored_at)
+        when = f"{made.day} {made:%B %Y} at {made:%H:%M}"
+    else:
+        when = "an earlier check"
+    notice = (
+        f'<p class="kept">askwol could not reach this URL. This report is from {when}.</p>'
+    )
+    return html.replace("<h1", notice + "<h1", 1)
+
+
 def _html_input_error(source: str, exc: Exception, status_code: int = 422) -> HTMLResponse:
     return HTMLResponse(_apply_prefix(render_report(_input_error_report(source, exc))), status_code=status_code)
 
@@ -473,14 +574,34 @@ async def _validate_url(url: str) -> HTMLResponse:
             content = b"".join(chunks)
             final_url = str(resp.url)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        kept = result_cache.load_stale(url, root_path=ROOT_PATH)
+        if kept is not None:
+            return HTMLResponse(_kept_report(*kept))
         return _html_input_error(url, exc)
 
-    suffix = RDF_FORMAT_SUFFIXES[rdf_format]
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(content)
-        tmp_path = Path(tmp.name)
+    content_digest = result_cache.digest(content)
+    cached = result_cache.load(url, content_digest=content_digest, root_path=ROOT_PATH)
+    if cached is not None:
+        return HTMLResponse(cached)
 
-    return await _run_validation(tmp_path, url, base_uri=final_url)
+    async def produce() -> _Validated:
+        suffix = RDF_FORMAT_SUFFIXES[rdf_format]
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        validated = await _run_validation(tmp_path, url, base_uri=final_url)
+        _store_report(url, validated, content_digest=content_digest, ttl=validated.cache_ttl)
+        return validated
+
+    return _report_response(
+        await _validated_once(_shared_key(url, content_digest), produce)
+    )
+
+
+def _upload_cache_ttl(report_ttl: float | None) -> float | None:
+    """Shorter of the upload limit and the report's own TTL."""
+    limits = [limit for limit in (report_ttl, result_cache.upload_ttl_seconds()) if limit and limit > 0]
+    return min(limits) if limits else None
 
 
 async def _validate_upload(
@@ -496,31 +617,136 @@ async def _validate_upload(
         return HTMLResponse(f"<p>{escape(str(exc))}.</p>", status_code=413)
     except ValueError as exc:
         return _html_input_error(source, exc)
-    suffix = RDF_FORMAT_SUFFIXES[rdf_format]
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(content)
-        tmp_path = Path(tmp.name)
 
-    return await _run_validation(tmp_path, source, base_uri=base_uri or None)
+    content_digest = result_cache.digest(content)
+    key = (
+        result_cache.upload_key(
+            source, content_digest, base_uri=base_uri, input_format=input_format,
+        )
+        if result_cache.uploads_cached()
+        else None
+    )
+    if key is not None:
+        cached = result_cache.load(key, content_digest=content_digest, root_path=ROOT_PATH)
+        if cached is not None:
+            return HTMLResponse(cached)
+
+    async def produce() -> _Validated:
+        suffix = RDF_FORMAT_SUFFIXES[rdf_format]
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        validated = await _run_validation(tmp_path, source, base_uri=base_uri or None)
+        if key is not None:
+            _store_report(
+                key, validated, content_digest=content_digest,
+                ttl=_upload_cache_ttl(validated.cache_ttl),
+            )
+        return validated
+
+    if key is None:
+        return _report_response(await produce())
+    return _report_response(
+        await _validated_once(_shared_key(key, content_digest), produce)
+    )
 
 
-async def _run_validation(tmp_path: Path, source_name: str, base_uri: str | None = None) -> HTMLResponse:
+class _Validated(NamedTuple):
+    """Rendered report and how long it may be cached."""
+
+    response: HTMLResponse
+    cache_ttl: float | None
+
+
+class _SharedValidation:
+    """One running validation and the number of requests waiting for it."""
+
+    def __init__(self, task: asyncio.Task[_Validated]) -> None:
+        self.task = task
+        self.waiters = 0
+
+
+_shared_validations: dict[str, _SharedValidation] = {}
+
+
+def _shared_key(key: str, content_digest: str) -> str:
+    return f"{key}\n{content_digest}"
+
+
+async def _validated_once(
+    key: str, produce: Callable[[], Awaitable[_Validated]],
+) -> _Validated:
+    """Share one validation between requests for the same document."""
+    shared = _shared_validations.get(key)
+    if shared is None:
+        shared = _SharedValidation(asyncio.ensure_future(produce()))
+        _shared_validations[key] = shared
+
+        def _forget(task: asyncio.Task[_Validated]) -> None:
+            _shared_validations.pop(key, None)
+            if not task.cancelled():
+                task.exception()
+
+        shared.task.add_done_callback(_forget)
+    shared.waiters += 1
+    try:
+        return await asyncio.shield(shared.task)
+    finally:
+        shared.waiters -= 1
+        if shared.waiters <= 0 and not shared.task.done():
+            shared.task.cancel()
+
+
+def _report_response(validated: _Validated) -> HTMLResponse:
+    """New response carrying this report's body."""
+    return HTMLResponse(validated.response.body, status_code=validated.response.status_code)
+
+
+def _store_report(
+    key: str, validated: _Validated, *, content_digest: str, ttl: float | None,
+) -> None:
+    """Keep only a finished report."""
+    if validated.response.status_code == 200:
+        result_cache.store(
+            key, validated.response.body.decode("utf-8"),
+            content_digest=content_digest, root_path=ROOT_PATH, ttl=ttl,
+        )
+
+
+def _cache_ttl_for(report: ValidationReport) -> float | None:
+    """Retry TTL when a namespace or import could not be resolved."""
+    unreachable = any(ns.resolution.status == Status.FAIL for ns in report.namespaces)
+    broken_import = any(
+        check.resolution.error != NOT_HTTP_IMPORT
+        for check in (report.imports.broken if report.imports else [])
+    )
+    return result_cache.retry_ttl_seconds() if unreachable or broken_import else None
+
+
+async def _run_validation(tmp_path: Path, source_name: str, base_uri: str | None = None) -> _Validated:
     try:
         try:
             report, mermaid = await run_isolated_validation(
                 tmp_path, source_name, kind="validate", base_uri=base_uri,
             )
         except ValidationBusyError:
-            return HTMLResponse(_apply_prefix(_owl_message_html(BUSY_MESSAGE)), status_code=503)
+            return _Validated(
+                HTMLResponse(_apply_prefix(_owl_message_html(BUSY_MESSAGE)), status_code=503), None,
+            )
         except ValidationTimeoutError:
-            return HTMLResponse(_apply_prefix(_owl_message_html(TIMEOUT_MESSAGE)), status_code=504)
+            return _Validated(
+                HTMLResponse(_apply_prefix(_owl_message_html(TIMEOUT_MESSAGE)), status_code=504), None,
+            )
         except ValidationExecutionError:
-            return HTMLResponse(_owl_message_html(ERROR_MESSAGE), status_code=500)
+            return _Validated(
+                HTMLResponse(_apply_prefix(_owl_message_html(ERROR_MESSAGE)), status_code=500), None,
+            )
     finally:
         tmp_path.unlink(missing_ok=True)
 
     status_code = 422 if report.input_error or report.parse_errors else 200
-    return HTMLResponse(_apply_prefix(render_report(report, mermaid)), status_code=status_code)
+    response = HTMLResponse(_apply_prefix(render_report(report, mermaid)), status_code=status_code)
+    return _Validated(response, _cache_ttl_for(report))
 
 
 _API_REPORT = ValidationReport | CompactValidationReport

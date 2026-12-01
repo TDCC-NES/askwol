@@ -57,6 +57,10 @@ def _split(uri: str) -> tuple[str, str] | None:
     return scheme, host + path
 
 
+EXAMPLES_PER_SCHEME = 5
+
+
+
 def check_iri_scheme(graph: Graph, namespaces: dict[str, str]) -> IRISchemeReport:
     # namespace -> scheme -> set of example IRIs (cap collection per scheme to keep memory bounded)
     by_namespace: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -70,8 +74,9 @@ def check_iri_scheme(graph: Graph, namespaces: dict[str, str]) -> IRISchemeRepor
         scheme, namespace = sp
         counts[namespace][scheme] += 1
         bucket = by_namespace[namespace][scheme]
-        if len(bucket) < 5:
-            bucket.add(uri)
+        bucket.add(uri)
+        if len(bucket) > EXAMPLES_PER_SCHEME:
+            bucket.discard(max(bucket))
 
     seen: set[str] = set()
     for s, p, o in graph:
@@ -97,8 +102,8 @@ def check_iri_scheme(graph: Graph, namespaces: dict[str, str]) -> IRISchemeRepor
                 host=namespace,
                 http_count=counts[namespace]["http"],
                 https_count=counts[namespace]["https"],
-                http_examples=sorted(schemes["http"])[:5],
-                https_examples=sorted(schemes["https"])[:5],
+                http_examples=sorted(schemes["http"]),
+                https_examples=sorted(schemes["https"]),
             ))
 
     # Single-scheme namespaces, listed so the report can show what was
@@ -113,7 +118,7 @@ def check_iri_scheme(graph: Graph, namespaces: dict[str, str]) -> IRISchemeRepor
             host=namespace,
             scheme=scheme,
             count=counts[namespace][scheme],
-            examples=sorted(schemes[scheme])[:5],
+            examples=sorted(schemes[scheme]),
         ))
 
     # Headline scheme breakdown for the OK case

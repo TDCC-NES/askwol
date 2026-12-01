@@ -1,0 +1,473 @@
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from fastapi.responses import HTMLResponse
+from fastapi.testclient import TestClient
+
+from askwol import result_cache, web
+from askwol.models import (
+    ImportsCheck,
+    ImportsReport,
+    NamespaceCheck,
+    NamespaceReport,
+    Status,
+    ValidationReport,
+)
+from askwol.example_ontologies import (
+    EXAMPLE_ONTOLOGIES,
+    SAMPLE_CACHE_KEY,
+    SAMPLE_LABEL,
+    SAMPLE_URL_PATH,
+    sample_ontology_path,
+)
+from askwol.templates import GUIDE_HTML, UPLOAD_HTML
+from askwol.web_utils import apply_prefix
+from starlette.requests import Request
+
+EXAMPLE_URL = EXAMPLE_ONTOLOGIES[0].url
+OWN_URL = "https://example.org/someones-own.ttl"
+TURTLE = b'@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://example.org/o> a owl:Ontology .\n'
+DIGEST = "d" * 64
+
+
+@pytest.fixture(autouse=True)
+def _cache_in_tmp_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASKWOL_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("ASKWOL_CACHE", raising=False)
+    monkeypatch.delenv("ASKWOL_CACHE_UPLOADS", raising=False)
+    monkeypatch.delenv("ASKWOL_CACHE_UPLOAD_TTL", raising=False)
+    monkeypatch.delenv("ASKWOL_CACHE_TTL", raising=False)
+    monkeypatch.delenv("ASKWOL_CACHE_RETRY_TTL", raising=False)
+    monkeypatch.delenv("ASKWOL_CACHE_MAX_ENTRIES", raising=False)
+
+
+def _entry_file() -> Path:
+    entries = sorted(result_cache.cache_dir().glob("*.json"))
+    assert len(entries) == 1, entries
+    return entries[0]
+
+
+def _rewrite_entry(**changes: object) -> None:
+    path = _entry_file()
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    entry.update(changes)
+    path.write_text(json.dumps(entry), encoding="utf-8")
+
+
+def test_the_page_offers_exactly_the_listed_examples():
+    for example in EXAMPLE_ONTOLOGIES:
+        assert f'data-url="{example.url}"' in UPLOAD_HTML
+        assert f">{example.label}</button>" in UPLOAD_HTML
+    assert UPLOAD_HTML.count('class="example" data-url=') == len(EXAMPLE_ONTOLOGIES) + 1
+    assert f'data-url="{SAMPLE_URL_PATH}">{SAMPLE_LABEL}</button>' in UPLOAD_HTML
+    assert '<a class="example"' not in UPLOAD_HTML
+
+
+def test_nothing_points_at_the_host_that_used_to_publish_the_sample():
+    for page in (UPLOAD_HTML, GUIDE_HTML):
+        assert "lod-4tu.tudelft.nl/ontologies/sample.ttl" not in page
+    assert GUIDE_HTML.count('href="ontologies/sample.ttl"') == 2
+
+
+def test_the_bundled_sample_is_readable():
+    path = sample_ontology_path()
+    assert path.is_file(), path
+    assert "owl:Ontology" in path.read_text(encoding="utf-8")
+
+
+def test_the_guide_link_to_the_sample_is_prefixed_behind_a_sub_path():
+    assert 'href="/askwol/ontologies/sample.ttl"' in apply_prefix(GUIDE_HTML, "/askwol")
+
+
+def _request(host: str = "testserver") -> Request:
+    return Request({
+        "type": "http", "method": "GET", "scheme": "http", "server": (host, 80),
+        "path": "/", "root_path": "", "query_string": b"",
+        "headers": [(b"host", host.encode())],
+    })
+
+
+def test_the_instances_own_sample_uri_is_recognised():
+    request = _request()
+    assert web._is_own_sample_url(request, "http://testserver/ontologies/sample.ttl")
+    assert web._is_own_sample_url(request, "https://testserver/ontologies/sample.ttl")
+    assert not web._is_own_sample_url(request, "http://elsewhere.example/ontologies/sample.ttl")
+    assert not web._is_own_sample_url(request, OWN_URL)
+
+
+def test_the_sample_uri_match_follows_the_sub_path(monkeypatch):
+    monkeypatch.setattr(web, "ROOT_PATH", "/askwol")
+    request = _request()
+    assert web._is_own_sample_url(request, "http://testserver/askwol/ontologies/sample.ttl")
+    assert not web._is_own_sample_url(request, "http://testserver/ontologies/sample.ttl")
+
+
+def test_store_then_load_returns_the_report():
+    result_cache.store(OWN_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    assert result_cache.load(OWN_URL, content_digest=DIGEST, root_path="") == "<p>report</p>"
+
+
+def test_a_document_that_changed_is_not_served_from_the_cache():
+    result_cache.store(OWN_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    assert result_cache.load(OWN_URL, content_digest="e" * 64, root_path="") is None
+
+
+def test_the_oldest_entries_are_dropped_past_the_limit(monkeypatch):
+    monkeypatch.setenv("ASKWOL_CACHE_MAX_ENTRIES", "3")
+    for index in range(5):
+        url = f"https://example.org/{index}.ttl"
+        result_cache.store(url, f"<p>{index}</p>", content_digest=DIGEST, root_path="")
+        os.utime(result_cache._entry_path(url), (index, index))
+    assert len(list(result_cache.cache_dir().glob("*.json"))) == 3
+    assert result_cache.load("https://example.org/0.ttl", content_digest=DIGEST, root_path="") is None
+    assert result_cache.load("https://example.org/4.ttl", content_digest=DIGEST, root_path="") == "<p>4</p>"
+
+
+def test_an_entry_is_kept_for_as_long_as_the_document_is_unchanged():
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    _rewrite_entry(stored_at=time.time() - 365 * 24 * 3600)
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") == "<p>report</p>"
+
+
+def test_an_entry_stored_with_a_ttl_is_validated_again_after_it():
+    result_cache.store(
+        EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="", ttl=3600,
+    )
+    _rewrite_entry(stored_at=time.time() - 3601)
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") is None
+
+
+def test_a_configured_ttl_expires_an_entry_stored_without_one(monkeypatch):
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    _rewrite_entry(stored_at=time.time() - 120)
+    monkeypatch.setenv("ASKWOL_CACHE_TTL", "60")
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") is None
+
+
+def test_an_entry_with_an_unreadable_ttl_does_not_expire():
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    _rewrite_entry(ttl="soon", stored_at=time.time() - 365 * 24 * 3600)
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") == "<p>report</p>"
+
+
+def test_an_entry_from_another_version_is_ignored():
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    _rewrite_entry(version="0.0.0+other")
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") is None
+
+
+def test_an_entry_rendered_for_another_sub_path_is_ignored():
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="/askwol") is None
+
+
+def test_a_corrupt_entry_is_ignored():
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    _entry_file().write_text("{ truncated", encoding="utf-8")
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") is None
+
+
+def test_askwol_cache_off_turns_the_cache_off():
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ASKWOL_CACHE", "off")
+        assert not result_cache.caching_enabled()
+        assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") is None
+        result_cache.store("https://example.org/other.ttl", "<p>x</p>", content_digest=DIGEST, root_path="")
+        assert len(list(result_cache.cache_dir().glob("*.json"))) == 1
+
+
+def test_an_unreadable_ttl_falls_back_to_the_default():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ASKWOL_CACHE_TTL", "soon")
+        assert result_cache.ttl_seconds() == result_cache.DEFAULT_TTL_SECONDS
+
+
+def test_clear_removes_every_entry():
+    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    assert result_cache.clear() == 1
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") is None
+
+
+@pytest.fixture
+def url_client(monkeypatch):
+    validated: list[str] = []
+    status = {"code": 200}
+
+    async def _no_dns_check(request):
+        pass
+
+    async def _run(tmp_path, source_name, base_uri=None):
+        validated.append(source_name)
+        Path(tmp_path).unlink(missing_ok=True)
+        return web._Validated(
+            HTMLResponse(f"<p>report for {source_name}</p>", status_code=status["code"]),
+            status.get("ttl"),
+        )
+
+    monkeypatch.setattr(web, "block_private_network_requests", _no_dns_check)
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 0)
+    monkeypatch.setattr(web, "_run_validation", _run)
+    return TestClient(web.app), validated, status
+
+
+def _serve(content: bytes = TURTLE) -> httpx.Response:
+    return httpx.Response(200, content=content, headers={"content-type": "text/turtle"})
+
+
+@respx.mock
+def test_any_url_is_validated_once_then_served_from_the_cache(url_client):
+    client, validated, _ = url_client
+    route = respx.get(OWN_URL).mock(return_value=_serve())
+    first = client.get("/validate", params={"url": OWN_URL})
+    second = client.get("/validate", params={"url": OWN_URL})
+    assert first.status_code == 200
+    assert second.text == first.text
+    assert validated == [OWN_URL]
+    assert route.call_count == 2
+    assert second.headers["cache-control"] == "no-store"
+
+
+@respx.mock
+def test_a_corrected_ontology_is_validated_again(url_client):
+    client, validated, _ = url_client
+    respx.get(OWN_URL).mock(side_effect=[_serve(), _serve(TURTLE + b"\n")])
+    client.get("/validate", params={"url": OWN_URL})
+    client.get("/validate", params={"url": OWN_URL})
+    assert validated == [OWN_URL, OWN_URL]
+
+
+@respx.mock
+def test_an_unsuccessful_report_is_not_cached(url_client):
+    client, validated, status = url_client
+    status["code"] = 422
+    respx.get(OWN_URL).mock(return_value=_serve())
+    client.get("/validate", params={"url": OWN_URL})
+    client.get("/validate", params={"url": OWN_URL})
+    assert validated == [OWN_URL, OWN_URL]
+
+
+@pytest.fixture
+def sample_client(monkeypatch):
+    validated: list[str] = []
+    status = {"code": 200}
+
+    async def _run(tmp_path, source_name, base_uri=None):
+        validated.append(source_name)
+        Path(tmp_path).unlink(missing_ok=True)
+        return web._Validated(
+            HTMLResponse(f"<p>report for {source_name}</p>", status_code=status["code"]),
+            status.get("ttl"),
+        )
+
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 0)
+    monkeypatch.setattr(web, "_run_validation", _run)
+    return TestClient(web.app), validated, status
+
+
+def test_the_sample_file_is_served_from_askwol_itself(sample_client):
+    client, _, _ = sample_client
+    response = client.get("/ontologies/sample.ttl")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/turtle")
+    assert "owl:Ontology" in response.text
+
+
+def test_the_sample_is_validated_from_disk_then_cached(sample_client):
+    client, validated, _ = sample_client
+    first = client.get("/validate/sample")
+    second = client.get("/validate/sample")
+    assert first.status_code == 200
+    assert second.text == first.text
+    assert validated == ["sample.ttl"]
+    sample_digest = result_cache.digest(sample_ontology_path().read_bytes())
+    assert result_cache.load(
+        SAMPLE_CACHE_KEY, content_digest=sample_digest, root_path="",
+    ) == first.text
+
+
+def test_an_unsuccessful_sample_report_is_not_cached(sample_client):
+    client, validated, status = sample_client
+    status["code"] = 422
+    client.get("/validate/sample")
+    client.get("/validate/sample")
+    assert validated == ["sample.ttl", "sample.ttl"]
+
+
+@respx.mock
+def test_submitting_the_instances_own_sample_uri_reads_the_file(sample_client):
+    client, validated, _ = sample_client
+    response = client.get("/validate", params={"url": "http://testserver/ontologies/sample.ttl"})
+    assert response.status_code == 200
+    assert validated == ["sample.ttl"]
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.fixture
+def upload_client(monkeypatch):
+    monkeypatch.setenv("ASKWOL_CACHE_UPLOADS", "on")
+    validated: list[str] = []
+    status = {"code": 200}
+
+    async def _run(tmp_path, source_name, base_uri=None):
+        validated.append(source_name)
+        Path(tmp_path).unlink(missing_ok=True)
+        return web._Validated(
+            HTMLResponse(f"<p>report for {source_name}</p>", status_code=status["code"]),
+            status.get("ttl"),
+        )
+
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 0)
+    monkeypatch.setattr(web, "_run_validation", _run)
+    return TestClient(web.app), validated, status
+
+
+def _post(client: TestClient, content: bytes = TURTLE, name: str = "ontology.ttl"):
+    return client.post("/validate", files={"file": (name, content, "text/turtle")})
+
+
+def test_an_uploaded_file_is_validated_once_then_served_from_the_cache(upload_client):
+    client, validated, _ = upload_client
+    first = _post(client)
+    second = _post(client)
+    assert first.status_code == 200
+    assert second.text == first.text
+    assert validated == ["ontology.ttl"]
+
+
+def test_a_changed_upload_is_validated_again(upload_client):
+    client, validated, _ = upload_client
+    _post(client)
+    _post(client, TURTLE + b"\n")
+    assert validated == ["ontology.ttl", "ontology.ttl"]
+
+
+def test_the_same_bytes_under_another_name_are_validated_again(upload_client):
+    client, validated, _ = upload_client
+    _post(client)
+    _post(client, name="other.ttl")
+    assert validated == ["ontology.ttl", "other.ttl"]
+
+
+def test_an_upload_with_another_base_uri_is_validated_again(upload_client):
+    client, validated, _ = upload_client
+    _post(client)
+    client.post(
+        "/validate",
+        files={"file": ("ontology.ttl", TURTLE, "text/turtle")},
+        data={"base_uri": "https://example.org/base/"},
+    )
+    assert validated == ["ontology.ttl", "ontology.ttl"]
+
+
+def test_an_upload_entry_holds_the_checksum_and_no_file_content(upload_client):
+    client, _, _ = upload_client
+    _post(client)
+    entry = json.loads(_entry_file().read_text(encoding="utf-8"))
+    assert entry["content_digest"] == result_cache.digest(TURTLE)
+    assert "owl:Ontology" not in json.dumps(entry)
+
+
+def test_an_unsuccessful_upload_report_is_not_cached(upload_client):
+    client, validated, status = upload_client
+    status["code"] = 422
+    _post(client)
+    _post(client)
+    assert validated == ["ontology.ttl", "ontology.ttl"]
+
+
+def test_uploads_are_not_cached_unless_asked_for(upload_client, monkeypatch):
+    client, validated, _ = upload_client
+    monkeypatch.delenv("ASKWOL_CACHE_UPLOADS")
+    assert not result_cache.uploads_cached()
+    _post(client)
+    _post(client)
+    assert validated == ["ontology.ttl", "ontology.ttl"]
+    assert list(result_cache.cache_dir().glob("*.json")) == []
+
+
+def test_a_cached_upload_report_is_kept_only_briefly(upload_client):
+    client, _, _ = upload_client
+    _post(client)
+    assert json.loads(_entry_file().read_text(encoding="utf-8"))["ttl"] == (
+        result_cache.DEFAULT_UPLOAD_TTL_SECONDS
+    )
+
+
+def test_a_zero_upload_ttl_keeps_the_report_until_the_bytes_change(upload_client, monkeypatch):
+    client, validated, _ = upload_client
+    monkeypatch.setenv("ASKWOL_CACHE_UPLOAD_TTL", "0")
+    _post(client)
+    assert json.loads(_entry_file().read_text(encoding="utf-8"))["ttl"] == 0.0
+    _post(client)
+    assert validated == ["ontology.ttl"]
+
+
+def test_an_upload_report_with_a_failed_fetch_is_kept_for_the_shorter_time(upload_client):
+    client, _, status = upload_client
+    status["ttl"] = 60.0
+    _post(client)
+    assert json.loads(_entry_file().read_text(encoding="utf-8"))["ttl"] == 60.0
+
+
+def test_askwol_cache_off_also_stops_the_caching_of_uploads(monkeypatch):
+    monkeypatch.setenv("ASKWOL_CACHE_UPLOADS", "on")
+    monkeypatch.setenv("ASKWOL_CACHE", "off")
+    assert not result_cache.uploads_cached()
+
+
+def test_an_upload_key_covers_the_name_the_report_shows():
+    first = result_cache.upload_key("ontology.ttl", DIGEST)
+    assert first != result_cache.upload_key("other.ttl", DIGEST)
+    assert first != result_cache.upload_key("ontology.ttl", "e" * 64)
+    assert first != result_cache.upload_key("ontology.ttl", DIGEST, input_format="xml")
+    assert "ontology.ttl" in first
+
+
+def _report(*, namespace: Status | None = None, import_status: Status | None = None):
+    def check(status: Status) -> NamespaceCheck:
+        return NamespaceCheck(prefix="ex", uri="https://example.org/ns#", status=status)
+
+    return ValidationReport(
+        file="ontology.ttl",
+        namespaces=[NamespaceReport(prefix="ex", uri="https://example.org/ns#",
+                                    resolution=check(namespace))] if namespace else [],
+        imports=ImportsReport(
+            status=import_status,
+            checks=[ImportsCheck(iri="https://example.org/imported", resolution=check(import_status))],
+        ) if import_status else None,
+    )
+
+
+def test_a_report_whose_fetches_all_succeeded_is_kept_until_the_document_changes():
+    assert web._cache_ttl_for(_report(namespace=Status.OK, import_status=Status.OK)) is None
+
+
+def test_a_report_with_an_unreachable_namespace_is_validated_again_later():
+    ttl = web._cache_ttl_for(_report(namespace=Status.FAIL))
+    assert ttl == result_cache.DEFAULT_RETRY_TTL_SECONDS
+
+
+def test_a_report_with_a_broken_import_is_validated_again_later():
+    ttl = web._cache_ttl_for(_report(namespace=Status.OK, import_status=Status.FAIL))
+    assert ttl == result_cache.DEFAULT_RETRY_TTL_SECONDS
+
+
+def test_a_report_with_skipped_resolution_is_kept(monkeypatch):
+    assert web._cache_ttl_for(_report(namespace=Status.SKIP, import_status=Status.SKIP)) is None
+
+
+@respx.mock
+def test_the_lifetime_of_a_report_reaches_its_cache_entry(url_client):
+    client, _, status = url_client
+    status["ttl"] = 3600.0
+    respx.get(OWN_URL).mock(return_value=_serve())
+    client.get("/validate", params={"url": OWN_URL})
+    assert json.loads(_entry_file().read_text(encoding="utf-8"))["ttl"] == 3600.0
