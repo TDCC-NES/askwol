@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from rdflib import RDF, RDFS, OWL, Graph, URIRef
+from rdflib import RDF, RDFS, OWL, Graph, Literal, URIRef
 
 
 def _shorten(uri: str, namespaces: dict[str, str]) -> str:
@@ -44,6 +44,41 @@ def _mermaid_text(label: str) -> str:
     return label.replace(":", _RATIO)
 
 
+def _quotable(text: str) -> str:
+    """Escape a quote inside a Mermaid label."""
+    return text.replace('"', "#quot;")
+
+
+def _best_label(graph: Graph, uri: str) -> str | None:
+    """Term's rdfs:label, preferring English, then an untagged one."""
+    plain: str | None = None
+    other: str | None = None
+    for value in graph.objects(URIRef(uri), RDFS.label):
+        if not isinstance(value, Literal):
+            continue
+        text = " ".join(str(value).split())
+        if not text:
+            continue
+        if (value.language or "").lower().startswith("en"):
+            return text
+        if not value.language:
+            plain = plain or text
+        else:
+            other = other or text
+    return plain or other
+
+
+def _term_text(graph: Graph, uri: str, namespaces: dict[str, str]) -> str:
+    """Term's label, or prefixed name when it has none."""
+    return _best_label(graph, uri) or _shorten(uri, namespaces)
+
+
+def _node_text(graph: Graph, uri: str, curie: str) -> str:
+    """Class box text: label, or prefixed name."""
+    label = _best_label(graph, uri)
+    return _quotable(label or curie)
+
+
 def build_mermaid(graph: Graph, namespaces: dict[str, str]) -> str:
     """Extract classes, properties, and relationships from the graph into a Mermaid class diagram."""
     lines = ["classDiagram"]
@@ -64,7 +99,7 @@ def build_mermaid(graph: Graph, namespaces: dict[str, str]) -> str:
         for s, _, _ in graph.triples((None, RDF.type, pred_type)):
             if not isinstance(s, URIRef):
                 continue
-            prop_name = _shorten(str(s), namespaces)
+            prop_name = _term_text(graph, str(s), namespaces)
             domains = [str(o) for _, _, o in graph.triples((s, RDFS.domain, None)) if isinstance(o, URIRef)]
             ranges = [str(o) for _, _, o in graph.triples((s, RDFS.range, None)) if isinstance(o, URIRef)]
             domain = domains[0] if domains else None
@@ -84,7 +119,7 @@ def build_mermaid(graph: Graph, namespaces: dict[str, str]) -> str:
     for s, _, _ in graph.triples((None, RDF.type, RDF.Property)):
         if not isinstance(s, URIRef) or str(s) in seen_props:
             continue
-        prop_name = _shorten(str(s), namespaces)
+        prop_name = _term_text(graph, str(s), namespaces)
         domains = [str(o) for _, _, o in graph.triples((s, RDFS.domain, None)) if isinstance(o, URIRef)]
         ranges = [str(o) for _, _, o in graph.triples((s, RDFS.range, None)) if isinstance(o, URIRef)]
         domain = domains[0] if domains else None
@@ -128,7 +163,7 @@ def build_mermaid(graph: Graph, namespaces: dict[str, str]) -> str:
     for cls_uri in sorted(classes):
         label = _shorten(cls_uri, namespaces)
         mid = _mermaid_id(label)
-        lines.append(f'    class {mid}["{label}"]')
+        lines.append(f'    class {mid}["{_node_text(graph, cls_uri, label)}"]')
 
     # Emit subClassOf (inheritance)
     for child, parent in subclass_rels:
@@ -150,7 +185,7 @@ def build_mermaid(graph: Graph, namespaces: dict[str, str]) -> str:
             if any(domain.startswith(ns) for ns in skip_ns):
                 continue
             d_label = _shorten(domain, namespaces)
-            rng_label = _mermaid_text(_shorten(rng, namespaces)) if rng else "Literal"
+            rng_label = _mermaid_text(_term_text(graph, rng, namespaces)) if rng else "Literal"
             d_mid = _mermaid_id(d_label)
             lines.append(f"    {d_mid} : {_mermaid_text(prop_name)} {rng_label}")
 
