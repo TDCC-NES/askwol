@@ -380,7 +380,7 @@ class _MarkdownReport:
         if lcns is not None:
             self.w("## Open licence")
             self.w("")
-            self.w("Ontology-header `dcterms:license` and `schema:license` values are checked "
+            self.w("Ontology-header `dcterms:license`, `schema:license` and `cc:license` values are checked "
                 "against known licences. Unrecognised licences have not been assessed for openness.")
             self.w("")
             if lcns.status != Status.OK:
