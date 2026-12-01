@@ -43,6 +43,7 @@ from askwol.input_utils import (
     github_raw_url as _github_raw_url,
 )
 from askwol.models import InputDiagnostic, ValidationReport
+from askwol.network import MAX_SOURCE_BYTES
 from askwol.report_html import render_report
 from askwol.resolver import block_private_network_requests
 from askwol.stats_web import create_stats_router
@@ -69,7 +70,7 @@ ROOT_PATH = os.environ.get("ASKWOL_ROOT_PATH", "").rstrip("/")
 # Generous cap for ontology uploads - real Turtle, RDF/XML, or JSON-LD files
 # are almost always a few MB at most. Bounds memory and disk use against
 # oversized or abusive uploads.
-MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+MAX_UPLOAD_SIZE = MAX_SOURCE_BYTES
 
 # Shared per-IP throttle for validation, since each request can
 # trigger many outbound HTTP fetches (namespaces, imports). In-memory only, so
