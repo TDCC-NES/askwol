@@ -1,6 +1,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
+    && apt-get -y upgrade \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -12,7 +13,8 @@ COPY src ./src
 COPY html/ontologies ./html/ontologies
 
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -e .
+    && pip install --no-cache-dir -e . \
+    && pip uninstall -y pip
 
 # Run as non-root for safety
 RUN useradd --create-home --uid 1000 askwol \
