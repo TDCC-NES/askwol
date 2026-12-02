@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -14,6 +15,7 @@ from askwol.input_utils import InputError
 
 DEFAULT_TIMEOUT = 30.0
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+MAX_SOURCE_BYTES = int(os.environ.get("ASKWOL_MAX_SOURCE_BYTES", str(25 * 1024 * 1024)))
 MAX_CONTEXT_BYTES = 1024 * 1024
 
 
