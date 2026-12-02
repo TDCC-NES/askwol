@@ -524,13 +524,21 @@ async def _run_validation(tmp_path: Path, source_name: str, base_uri: str | None
 
 
 _API_REPORT = ValidationReport | CompactValidationReport
+_API_UPLOAD_LIMIT = (
+    f"{MAX_UPLOAD_SIZE // (1024 * 1024)} MiB"
+    if MAX_UPLOAD_SIZE % (1024 * 1024) == 0
+    else f"{MAX_UPLOAD_SIZE:,} bytes"
+)
 _API_RESPONSES = {
     200: {"description": "Validation completed; inspect findings and check coverage"},
     422: {
         "model": _API_REPORT | ApiValidationError,
         "description": "Input or RDF parse-error report, or invalid request with a detail list",
     },
-    413: {"model": ApiError, "description": "Ontology file or JSON request exceeds the 20 MiB size limit"},
+    413: {
+        "model": ApiError,
+        "description": f"Ontology file or JSON request exceeds the size limit of {_API_UPLOAD_LIMIT}",
+    },
     429: {"model": ApiError, "description": "Too many requests from this client"},
     503: {"model": ApiError, "description": "Too many concurrent validations; retry later"},
     504: {"model": ApiError, "description": "Validation exceeded its time limit"},
@@ -643,7 +651,7 @@ async def _read_content_capped(request: Request) -> bytes:
     description=(
         "Set `format` and provide `content` as RDF source text or, for JSON-LD, an object or array. "
         "Optional `base_uri` resolves relative IRIs. "
-        "The complete JSON request is limited to 20 MiB.\n\n" + render_checks_api_description()
+        f"The complete JSON request is limited to {_API_UPLOAD_LIMIT}.\n\n" + render_checks_api_description()
     ),
     tags=["validation"],
     responses={**_API_RESPONSES, 415: {"model": ApiError, "description": "Content-Type must be application/json"}},
