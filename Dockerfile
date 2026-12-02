@@ -9,6 +9,7 @@ WORKDIR /app
 # Install dependencies first (better layer caching)
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY html/ontologies ./html/ontologies
 
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -e .
