@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from itertools import combinations, combinations_with_replacement
 
+import reasonable
 from rdflib import Graph, URIRef
 from rdflib.collection import Collection
 from rdflib.namespace import OWL, RDF, RDFS
-from owlrl import DeductiveClosure, OWLRL_Semantics
 
 from askwol.iri_utils import EXTERNAL_NAMESPACES, ontology_namespaces as _ontology_namespaces
 from askwol.models import ReasonerCheck, ReasonerReport, Status
@@ -50,6 +50,18 @@ def _contradictory_classes(classes: set[str], disjoint: set[tuple[str, str]]) ->
     )
 
 
+def owl_rl_closure(graph: Graph) -> Graph:
+    """Copy of `graph` with OWL 2 RL entailments added."""
+    closure = Graph()
+    for triple in graph:
+        closure.add(triple)
+    reasoner = reasonable.PyReasoner()
+    reasoner.from_graph(closure)
+    for triple in reasoner.reason():
+        closure.add(triple)
+    return closure
+
+
 def run_reasoner_checks(graph: Graph) -> ReasonerReport:
     """Check selected named-class contradictions using OWL RL/RDF closure.
 
@@ -58,10 +70,7 @@ def run_reasoner_checks(graph: Graph) -> ReasonerReport:
     resources, including punned schema terms, regardless of their namespace.
     Passing these checks does not establish consistency or OWL 2 DL conformance.
     """
-    closure = Graph()
-    for triple in graph:
-        closure.add(triple)
-    DeductiveClosure(OWLRL_Semantics).expand(closure)
+    closure = owl_rl_closure(graph)
 
     ontology_namespaces = _ontology_namespaces(closure)
     disjoint = _disjoint_pairs(closure)
