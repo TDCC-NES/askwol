@@ -25,6 +25,7 @@ EXAMPLE_ONTOLOGIES: tuple[ExampleOntology, ...] = (
     ExampleOntology("Wine", "https://www.w3.org/TR/owl-guide/wine.rdf"),
     ExampleOntology("CIDOC CRM", "https://cidoc-crm.org/rdfs/7.1.3/CIDOC_CRM_v7.1.3.rdfs"),
 )
+EXAMPLE_URLS = frozenset(example.url for example in EXAMPLE_ONTOLOGIES)
 
 SAMPLE_LABEL = "sample ontology"
 SAMPLE_FILENAME = "sample.ttl"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from pathlib import Path
 
 import httpx
@@ -10,6 +11,7 @@ import respx
 from fastapi.responses import HTMLResponse
 
 from askwol import result_cache, web
+from askwol.example_ontologies import EXAMPLE_ONTOLOGIES
 
 OWN_URL = "https://example.org/shared.ttl"
 TURTLE = b'@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://example.org/o> a owl:Ontology .\n'
@@ -75,6 +77,29 @@ async def test_requests_for_the_same_url_share_one_validation(shared):
     assert validated == [OWN_URL]
     assert route.call_count == 5
     assert len(_entries()) == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_requests_for_an_expired_example_share_one_refresh(shared, monkeypatch):
+    client, validated, _ = shared
+    monkeypatch.setenv("ASKWOL_CACHE_TTL", "60")
+    url = EXAMPLE_ONTOLOGIES[0].url
+    result_cache.store(url, "<h1>Earlier report</h1>", content_digest=result_cache.digest(TURTLE), root_path="")
+    path, = _entries()
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    entry["stored_at"] -= 120
+    path.write_text(json.dumps(entry), encoding="utf-8")
+    route = respx.get(url).mock(return_value=_serve())
+
+    async with client:
+        responses = await asyncio.gather(*[client.get("/validate", params={"url": url}) for _ in range(5)])
+        cached = await client.get("/validate", params={"url": url})
+
+    assert [r.status_code for r in responses] == [200] * 5
+    assert "Earlier report" not in cached.text
+    assert validated == [url]
+    assert route.call_count == 1
 
 
 @pytest.mark.asyncio

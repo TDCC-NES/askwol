@@ -9,6 +9,8 @@ import os
 import tempfile
 import threading
 import time
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from typing import NamedTuple
@@ -36,6 +38,7 @@ from askwol.agent_api import (
 from askwol.branding import STATIC_DIR
 from askwol.checks import render_checks_api_description
 from askwol.example_ontologies import (
+    EXAMPLE_URLS,
     SAMPLE_CACHE_KEY,
     SAMPLE_FILENAME,
     SAMPLE_URL_PATH,
@@ -302,22 +305,13 @@ async def validate_get(request: Request, url: str | None = None):
     started = time.perf_counter()
     client_ip = _client_ip(request)
 
-    if _rate_limited(client_ip):
-        response = HTMLResponse(
-            "<p>Too many requests. Please wait a minute and try again.</p>",
-            status_code=429,
-        )
-    elif _is_own_sample_url(request, source):
-        try:
+    try:
+        if _is_own_sample_url(request, source):
             response = await _sample_report(request, client_ip)
-        except ClientDisconnectedError:
-            return _abandoned_response()
-    else:
-        try:
-            with progress.track(client_ip, source, steps=progress.URL_FLOW):
-                response = await _unless_client_disconnects(request, _validate_url(source))
-        except ClientDisconnectedError:
-            return _abandoned_response()
+        else:
+            response = await _url_report(request, source, client_ip)
+    except ClientDisconnectedError:
+        return _abandoned_response()
 
     usage.record(
         "validate",
@@ -355,13 +349,20 @@ async def _sample_report(request: Request, client_ip: str | None):
     """Validate the bundled sample, from the cache when unchanged."""
     content = sample_ontology_path().read_bytes()
     content_digest = result_cache.digest(content)
-    cached = result_cache.load(
+    cached = result_cache.load_example(
         SAMPLE_CACHE_KEY, content_digest=content_digest, root_path=ROOT_PATH,
     )
     if cached is not None:
-        return HTMLResponse(cached)
+        return _cached_report(*cached)
+    if _rate_limited(client_ip):
+        return HTMLResponse(_apply_prefix(_owl_message_html(_RATE_LIMIT_MESSAGE)), status_code=429)
 
     async def produce() -> _Validated:
+        cached = result_cache.load_example(
+            SAMPLE_CACHE_KEY, content_digest=content_digest, root_path=ROOT_PATH,
+        )
+        if cached is not None:
+            return _Validated(_cached_report(*cached), None)
         with tempfile.NamedTemporaryFile(suffix=".ttl", delete=False) as tmp:
             tmp.write(content)
             tmp_path = Path(tmp.name)
@@ -385,15 +386,10 @@ async def validate_sample(request: Request):
     started = time.perf_counter()
     client_ip = _client_ip(request)
 
-    if _rate_limited(client_ip):
-        response = HTMLResponse(
-            _apply_prefix(_owl_message_html(RATE_LIMIT_MESSAGE)), status_code=429,
-        )
-    else:
-        try:
-            response = await _sample_report(request, client_ip)
-        except ClientDisconnectedError:
-            return _abandoned_response()
+    try:
+        response = await _sample_report(request, client_ip)
+    except ClientDisconnectedError:
+        return _abandoned_response()
 
     usage.record(
         "validate",
@@ -510,17 +506,39 @@ def _input_error_report(source: str, exc: Exception) -> ValidationReport:
     return ValidationReport(file=source, parse_errors=[diagnostic.message], input_error=diagnostic)
 
 
-def _kept_report(html: str, stored_at: float) -> str:
-    """Report from an earlier check, with a notice and its date."""
-    if stored_at:
-        made = datetime.fromtimestamp(stored_at)
-        when = f"{made.day} {made:%B %Y} at {made:%H:%M}"
-    else:
-        when = "an earlier check"
-    notice = (
-        f'<p class="kept">askwol could not reach this URL. This report is from {when}.</p>'
-    )
-    return html.replace("<h1", notice + "<h1", 1)
+def _cached_report(html: str, stored_at: float, *, stale: bool = False) -> HTMLResponse:
+    checked_at = "Check date unavailable."
+    try:
+        if stored_at:
+            checked = datetime.fromtimestamp(stored_at, timezone.utc)
+            checked_at = f"Last checked {checked:%Y-%m-%d %H:%M UTC}."
+    except (ValueError, OverflowError, OSError):
+        pass
+    message = "askwol could not reach this URL. " if stale else ""
+    note = f'<p class="subtitle">{message}Cached report. {checked_at}</p>'
+    return HTMLResponse(html.replace("</h1>", f"</h1>{note}", 1))
+
+
+async def _url_report(request: Request, url: str, client_ip: str | None) -> HTMLResponse:
+    example = url in EXAMPLE_URLS
+    if example:
+        cached = result_cache.load_example(url, root_path=ROOT_PATH)
+        if cached is not None:
+            return _cached_report(*cached)
+    if _rate_limited(client_ip):
+        return HTMLResponse(f"<p>{_RATE_LIMIT_MESSAGE}</p>", status_code=429)
+
+    with progress.track(client_ip, url, steps=progress.URL_FLOW):
+        if example:
+            async def refresh() -> _Validated:
+                cached = result_cache.load_example(url, root_path=ROOT_PATH)
+                if cached is not None:
+                    return _Validated(_cached_report(*cached), None)
+                return _Validated(await _validate_url(url), None)
+
+            validated = await _unless_client_disconnects(request, _validated_once(url, refresh))
+            return _report_response(validated)
+        return await _unless_client_disconnects(request, _validate_url(url))
 
 
 def _html_input_error(source: str, exc: Exception, status_code: int = 422) -> HTMLResponse:
@@ -576,13 +594,15 @@ async def _validate_url(url: str) -> HTMLResponse:
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         kept = result_cache.load_stale(url, root_path=ROOT_PATH)
         if kept is not None:
-            return HTMLResponse(_kept_report(*kept))
+            return _cached_report(*kept, stale=True)
         return _html_input_error(url, exc)
 
     content_digest = result_cache.digest(content)
-    cached = result_cache.load(url, content_digest=content_digest, root_path=ROOT_PATH)
-    if cached is not None:
-        return HTMLResponse(cached)
+    example = url in EXAMPLE_URLS
+    if not example:
+        cached = result_cache.load(url, content_digest=content_digest, root_path=ROOT_PATH)
+        if cached is not None:
+            return HTMLResponse(cached)
 
     async def produce() -> _Validated:
         suffix = RDF_FORMAT_SUFFIXES[rdf_format]
@@ -593,9 +613,9 @@ async def _validate_url(url: str) -> HTMLResponse:
         _store_report(url, validated, content_digest=content_digest, ttl=validated.cache_ttl)
         return validated
 
-    return _report_response(
-        await _validated_once(_shared_key(url, content_digest), produce)
-    )
+    if example:
+        return _report_response(await produce())
+    return _report_response(await _validated_once(_shared_key(url, content_digest), produce))
 
 
 def _upload_cache_ttl(report_ttl: float | None) -> float | None:

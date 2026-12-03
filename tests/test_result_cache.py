@@ -151,6 +151,15 @@ def test_a_configured_ttl_expires_an_entry_stored_without_one(monkeypatch):
     assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") is None
 
 
+def test_examples_expire_after_four_weeks_by_default():
+    result_cache.store(EXAMPLE_URL, "<h1>Report</h1>", content_digest=DIGEST, root_path="")
+    four_weeks_ago = time.time() - 28 * 24 * 60 * 60
+    _rewrite_entry(stored_at=four_weeks_ago + 60)
+    assert result_cache.load_example(EXAMPLE_URL, root_path="") is not None
+    _rewrite_entry(stored_at=four_weeks_ago - 60)
+    assert result_cache.load_example(EXAMPLE_URL, root_path="") is None
+
+
 def test_an_entry_with_an_unreadable_ttl_does_not_expire():
     result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
     _rewrite_entry(ttl="soon", stored_at=time.time() - 365 * 24 * 3600)
@@ -208,7 +217,7 @@ def url_client(monkeypatch):
         validated.append(source_name)
         Path(tmp_path).unlink(missing_ok=True)
         return web._Validated(
-            HTMLResponse(f"<p>report for {source_name}</p>", status_code=status["code"]),
+            HTMLResponse(f"<h1>report for {source_name}</h1>", status_code=status["code"]),
             status.get("ttl"),
         )
 
@@ -233,6 +242,41 @@ def test_any_url_is_validated_once_then_served_from_the_cache(url_client):
     assert validated == [OWN_URL]
     assert route.call_count == 2
     assert second.headers["cache-control"] == "no-store"
+
+
+@respx.mock
+def test_cached_example_skips_the_download_and_rate_limit(url_client, monkeypatch):
+    client, validated, _ = url_client
+    monkeypatch.setattr(web, "_rate_limit_buckets", {})
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 1)
+    route = respx.get(EXAMPLE_URL).mock(return_value=_serve())
+    first = client.get("/validate", params={"url": EXAMPLE_URL})
+    second = client.get("/validate", params={"url": EXAMPLE_URL})
+    blocked = client.get("/validate", params={"url": OWN_URL})
+
+    assert [first.status_code, second.status_code, blocked.status_code] == [200, 200, 429]
+    assert "Cached report. Last checked" in second.text
+    assert validated == [EXAMPLE_URL]
+    assert route.call_count == 1
+    assert [count for _, count in web._rate_limit_buckets.values()] == [2]
+
+
+@respx.mock
+def test_an_expired_example_still_serves_a_dated_report_during_an_outage(url_client, monkeypatch):
+    client, validated, _ = url_client
+    monkeypatch.setenv("ASKWOL_CACHE_TTL", "60")
+    result_cache.store(EXAMPLE_URL, "<h1>Earlier report</h1>", content_digest=DIGEST, root_path="")
+    _rewrite_entry(stored_at=1_700_000_000)
+    route = respx.get(EXAMPLE_URL).mock(side_effect=httpx.ConnectError("source unavailable"))
+
+    response = client.get("/validate", params={"url": EXAMPLE_URL})
+
+    assert response.status_code == 200
+    assert "<h1>Earlier report</h1>" in response.text
+    assert "askwol could not reach this URL." in response.text
+    assert "Last checked 2023-11-14 22:13 UTC" in response.text
+    assert route.call_count == 1
+    assert validated == []
 
 
 @respx.mock
@@ -263,7 +307,7 @@ def sample_client(monkeypatch):
         validated.append(source_name)
         Path(tmp_path).unlink(missing_ok=True)
         return web._Validated(
-            HTMLResponse(f"<p>report for {source_name}</p>", status_code=status["code"]),
+            HTMLResponse(f"<h1>report for {source_name}</h1>", status_code=status["code"]),
             status.get("ttl"),
         )
 
@@ -280,12 +324,18 @@ def test_the_sample_file_is_served_from_askwol_itself(sample_client):
     assert "owl:Ontology" in response.text
 
 
-def test_the_sample_is_validated_from_disk_then_cached(sample_client):
+def test_the_sample_is_validated_from_disk_then_cached(sample_client, monkeypatch):
     client, validated, _ = sample_client
+    monkeypatch.setattr(web, "_rate_limit_buckets", {})
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 1)
     first = client.get("/validate/sample")
     second = client.get("/validate/sample")
+    linked = client.get("/validate", params={"url": "http://testserver/ontologies/sample.ttl"})
+
     assert first.status_code == 200
-    assert second.text == first.text
+    assert second.status_code == linked.status_code == 200
+    assert "Cached report. Last checked" in second.text
+    assert linked.text == second.text
     assert validated == ["sample.ttl"]
     sample_digest = result_cache.digest(sample_ontology_path().read_bytes())
     assert result_cache.load(
@@ -299,6 +349,17 @@ def test_an_unsuccessful_sample_report_is_not_cached(sample_client):
     client.get("/validate/sample")
     client.get("/validate/sample")
     assert validated == ["sample.ttl", "sample.ttl"]
+
+
+def test_an_uncached_sample_still_respects_the_rate_limit(sample_client, monkeypatch):
+    client, validated, status = sample_client
+    monkeypatch.setattr(web, "_rate_limit_buckets", {})
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 1)
+    status["code"] = 422
+
+    assert client.get("/validate/sample").status_code == 422
+    assert client.get("/validate/sample").status_code == 429
+    assert validated == ["sample.ttl"]
 
 
 @respx.mock

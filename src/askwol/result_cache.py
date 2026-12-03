@@ -14,6 +14,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 DEFAULT_TTL_SECONDS = 0.0
+DEFAULT_EXAMPLE_TTL_SECONDS = 28 * 24 * 60 * 60
 DEFAULT_RETRY_TTL_SECONDS = 3600.0
 DEFAULT_UPLOAD_TTL_SECONDS = 3600.0
 DEFAULT_MAX_ENTRIES = 200
@@ -148,14 +149,25 @@ def _number_in(entry: dict, field: str) -> float:
         return 0.0
 
 
-def _expired(entry: dict) -> bool:
-    """True once entry TTL or configured TTL has passed."""
-    limits = [limit for limit in (ttl_seconds(), _number_in(entry, "ttl")) if limit > 0]
-    return bool(limits) and time.time() - float(entry["stored_at"]) > min(limits)
-
-
 def load(key: str, *, content_digest: str, root_path: str) -> str | None:
     """Cached report for these bytes."""
+    report = _load(key, content_digest=content_digest, root_path=root_path, ttl=ttl_seconds())
+    return report[0] if report is not None else None
+
+
+def load_example(
+    key: str, *, root_path: str, content_digest: str | None = None,
+) -> tuple[str, float] | None:
+    """Fresh example report and its check time, without fetching the source."""
+    return _load(
+        key, content_digest=content_digest, root_path=root_path,
+        ttl=env_number("ASKWOL_CACHE_TTL", DEFAULT_EXAMPLE_TTL_SECONDS),
+    )
+
+
+def _load(
+    key: str, *, content_digest: str | None, root_path: str, ttl: float,
+) -> tuple[str, float] | None:
     if not caching_enabled():
         return None
     path = _entry_path(key)
@@ -163,13 +175,15 @@ def load(key: str, *, content_digest: str, root_path: str) -> str | None:
         entry = json.loads(path.read_text(encoding="utf-8"))
         if (
             entry["key"] != key
-            or entry["content_digest"] != content_digest
+            or (content_digest is not None and entry["content_digest"] != content_digest)
             or entry["version"] != askwol_version()
             or entry.get("code") != code_signature()
             or entry["root_path"] != root_path
         ):
             return None
-        if _expired(entry):
+        stored_at = float(entry["stored_at"])
+        limits = [limit for limit in (ttl, _number_in(entry, "ttl")) if limit > 0]
+        if not math.isfinite(stored_at) or (limits and time.time() - stored_at > min(limits)):
             return None
         html = entry["html"]
     except (OSError, ValueError, TypeError, KeyError):
@@ -177,7 +191,7 @@ def load(key: str, *, content_digest: str, root_path: str) -> str | None:
     if not isinstance(html, str) or not html:
         return None
     touch(path)
-    return html
+    return html, stored_at
 
 
 def load_stale(key: str, *, root_path: str) -> tuple[str, float] | None:
