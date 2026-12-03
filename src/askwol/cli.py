@@ -18,7 +18,7 @@ from askwol.input_utils import RDF_FORMAT_SUFFIXES, github_raw_url, validate_bas
 from askwol.models import Status
 from askwol.pipeline import run_full_validation
 from askwol.report import print_report, report_as_json, report_as_markdown
-from askwol.result_cache import caching_enabled
+from askwol.result_cache import REPORT_CACHE_HEADER, caching_enabled
 from askwol.resolution_cache import cache_dir, enabled
 from askwol.resolution_cache import load as load_resolution
 from askwol.resolver import COMMON_NAMESPACES, PROBE_TIMEOUT, prefetch_namespaces
@@ -260,18 +260,26 @@ def warm(
         for label, url in targets:
             for attempt in range(retries + 1):
                 started = time.monotonic()
+                cache_status = None
                 try:
-                    status = str(client.get(url).status_code)
+                    response = client.get(url)
+                    status = str(response.status_code)
+                    cache_status = response.headers.get(REPORT_CACHE_HEADER)
                 except httpx.HTTPError as exc:
                     status = type(exc).__name__
                 taken = time.monotonic() - started
                 if status not in {"503", "429"} or attempt == retries:
                     break
                 time.sleep(RATE_LIMIT_WAIT_SECONDS if status == "429" else BUSY_WAIT_SECONDS)
-            if status == "200":
-                outcome = f"[green]{status}[/green] in {taken:.2f}s"
+            if status == "200" and cache_status == "fresh":
+                outcome = f"[green]cached[/green] in {taken:.2f}s"
             else:
                 failures += 1
+                if status == "200":
+                    status = (
+                        "source unavailable, older report served"
+                        if cache_status == "stale" else "no fresh report in cache"
+                    )
                 outcome = f"[red]{escape(status)}[/red] after {taken:.2f}s"
             console.print(f"  {escape(label[:56]):<58} {outcome}")
     console.print(

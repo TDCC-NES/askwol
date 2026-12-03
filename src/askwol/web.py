@@ -516,7 +516,10 @@ def _cached_report(html: str, stored_at: float, *, stale: bool = False) -> HTMLR
         pass
     message = "askwol could not reach this URL. " if stale else ""
     note = f'<p class="subtitle">{message}Cached report. {checked_at}</p>'
-    return HTMLResponse(html.replace("</h1>", f"</h1>{note}", 1))
+    return HTMLResponse(
+        html.replace("</h1>", f"</h1>{note}", 1),
+        headers={result_cache.REPORT_CACHE_HEADER: "stale" if stale else "fresh"},
+    )
 
 
 async def _url_report(request: Request, url: str, client_ip: str | None) -> HTMLResponse:
@@ -602,7 +605,7 @@ async def _validate_url(url: str) -> HTMLResponse:
     if not example:
         cached = result_cache.load(url, content_digest=content_digest, root_path=ROOT_PATH)
         if cached is not None:
-            return HTMLResponse(cached)
+            return HTMLResponse(cached, headers={result_cache.REPORT_CACHE_HEADER: "fresh"})
 
     async def produce() -> _Validated:
         suffix = RDF_FORMAT_SUFFIXES[rdf_format]
@@ -718,8 +721,9 @@ async def _validated_once(
 
 
 def _report_response(validated: _Validated) -> HTMLResponse:
-    """New response carrying this report's body."""
-    return HTMLResponse(validated.response.body, status_code=validated.response.status_code)
+    """Copy the response so each caller can set its own headers."""
+    response = validated.response
+    return HTMLResponse(response.body, status_code=response.status_code, headers=response.headers)
 
 
 def _store_report(
@@ -727,10 +731,12 @@ def _store_report(
 ) -> None:
     """Keep only a finished report."""
     if validated.response.status_code == 200:
-        result_cache.store(
+        stored = result_cache.store(
             key, validated.response.body.decode("utf-8"),
             content_digest=content_digest, root_path=ROOT_PATH, ttl=ttl,
         )
+        if stored:
+            validated.response.headers[result_cache.REPORT_CACHE_HEADER] = "fresh"
 
 
 def _cache_ttl_for(report: ValidationReport) -> float | None:

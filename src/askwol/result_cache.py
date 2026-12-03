@@ -18,6 +18,7 @@ DEFAULT_EXAMPLE_TTL_SECONDS = 28 * 24 * 60 * 60
 DEFAULT_RETRY_TTL_SECONDS = 3600.0
 DEFAULT_UPLOAD_TTL_SECONDS = 3600.0
 DEFAULT_MAX_ENTRIES = 200
+REPORT_CACHE_HEADER = "X-AskWol-Report-Cache"
 
 _OFF_VALUES = {"0", "off", "false", "no"}
 
@@ -217,10 +218,10 @@ def load_stale(key: str, *, root_path: str) -> tuple[str, float] | None:
 
 def store(
     key: str, html: str, *, content_digest: str, root_path: str, ttl: float | None = None,
-) -> None:
-    """Keep this report for `ttl` seconds or until it changes."""
+) -> bool:
+    """Store the report and report whether it was kept."""
     if not caching_enabled():
-        return
+        return False
     path = _entry_path(key)
     entry = {
         "key": key,
@@ -243,12 +244,14 @@ def store(
             json.dump(entry, handle)
         tmp_path.replace(path)
         tmp_path = None
+        _prune()
+        return path.is_file()
     except (OSError, ValueError) as exc:
         _logger.warning("Could not cache report for %s: %s", key, exc)
+        return False
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
-    _prune()
 
 
 def _prune() -> None:

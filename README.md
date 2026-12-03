@@ -130,7 +130,7 @@ On a server, clone the repository, start the app, and warm the example cache:
 docker compose up -d --build --force-recreate && docker compose exec -T askwol askwol warm
 ```
 
-The warm command waits for the app to become healthy and prepares the example reports. It returns an error if an example validation fails. The cache is stored in `./data/cache/`.
+The warm command waits for the app to become healthy and prepares the example reports. It names any example it could not cache and exits with an error. The cache is stored in `./data/cache/`.
 
 Put an HTTPS reverse proxy in front of the app. For example, with Caddy:
 

@@ -8,10 +8,11 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from click.testing import CliRunner
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 
-from askwol import result_cache, web
+from askwol import cli, result_cache, web
 from askwol.models import (
     ImportsCheck,
     ImportsReport,
@@ -277,6 +278,54 @@ def test_an_expired_example_still_serves_a_dated_report_during_an_outage(url_cli
     assert "Last checked 2023-11-14 22:13 UTC" in response.text
     assert route.call_count == 1
     assert validated == []
+
+
+@pytest.mark.parametrize(
+    ("scenario", "exit_code", "cached_count", "example_message"),
+    [
+        ("success", 0, 2, "cached"),
+        ("outage", 1, 1, "source unavailable, older report served"),
+        ("write failure", 1, 0, "no fresh report in cache"),
+    ],
+)
+@respx.mock
+def test_warm_only_counts_fresh_reports(
+    url_client, monkeypatch, tmp_path, scenario, exit_code, cached_count, example_message,
+):
+    client, _, _ = url_client
+    http_client = httpx.Client
+
+    def request_app(request: httpx.Request) -> httpx.Response:
+        response = client.get(str(request.url))
+        return httpx.Response(response.status_code, headers=response.headers.items(), content=response.content)
+
+    example = EXAMPLE_ONTOLOGIES[0]
+    monkeypatch.setattr(cli, "EXAMPLE_ONTOLOGIES", (example,))
+    monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs: http_client(
+        transport=httpx.MockTransport(request_app), **kwargs,
+    ))
+    source = respx.get(example.url).mock(return_value=_serve())
+    if scenario == "outage":
+        result_cache.store(example.url, "<h1>Earlier report</h1>", content_digest=DIGEST, root_path="")
+        _rewrite_entry(stored_at=1_700_000_000)
+        source.mock(side_effect=httpx.ConnectError("source unavailable"))
+    elif scenario == "write failure":
+        blocked_path = tmp_path / "file-in-place-of-cache-directory"
+        blocked_path.write_text("")
+        monkeypatch.setenv("ASKWOL_CACHE_DIR", str(blocked_path))
+
+    runner = CliRunner()
+    command = ["warm", "--wait", "0", "--retries", "0"]
+    result = runner.invoke(cli.main, command, catch_exceptions=False)
+
+    assert result.exit_code == exit_code, result.output
+    assert f"{example.label} {example_message}" in " ".join(result.output.split())
+    assert f"2 reports, {cached_count} cached" in result.output
+    if scenario == "success":
+        repeat = runner.invoke(cli.main, command, catch_exceptions=False)
+        assert repeat.exit_code == 0, repeat.output
+        assert "2 reports, 2 cached" in repeat.output
+        assert source.call_count == 1
 
 
 @respx.mock
