@@ -124,7 +124,15 @@ docker compose up --build
 
 Keep that development override off production servers. The supplied production configuration uses **one web worker**, binds to `127.0.0.1:8000`, and persists usage data in `./data/`.
 
-On a server, clone the repository, run the start command above, and put an HTTPS reverse proxy in front of it. For example, with Caddy:
+On a server, clone the repository, start the app, and warm the example cache:
+
+```bash
+docker compose up -d --build --force-recreate && docker compose exec -T askwol askwol warm
+```
+
+The warm command waits for the app to become healthy and prepares the example reports. It names any example it could not cache and exits with an error. The cache is stored in `./data/cache/`.
+
+Put an HTTPS reverse proxy in front of the app. For example, with Caddy:
 
 ```caddy
 askwol.example.com {
@@ -134,7 +142,7 @@ askwol.example.com {
 }
 ```
 
-For updates, run `git pull`, then repeat the build/start command.
+For updates, run `git pull`, then repeat the server deployment command above.
 
 ### Serving under a sub-path
 
@@ -161,6 +169,7 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ASKWOL_RATE_LIMIT` | `20` | Validation requests per client IP per minute, per worker; `0` disables. |
+| `ASKWOL_CACHE_TTL` | 4 weeks for examples | Report cache lifetime in seconds. Each visit checks the online source. A source change or an expired report triggers validation. |
 | `ASKWOL_VALIDATION_TIMEOUT` | `300` | Maximum seconds per web job. |
 | `ASKWOL_MAX_CONCURRENT_VALIDATIONS` | `2` | Concurrent web jobs per worker. |
 | `ASKWOL_MAX_TRIPLES` | `500000` | Maximum triples per ontology. |

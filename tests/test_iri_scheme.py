@@ -3,7 +3,7 @@
 from rdflib import Graph, URIRef
 from rdflib.namespace import OWL, RDF
 
-from askwol.iri_scheme import check_iri_scheme
+from askwol.iri_scheme import EXAMPLES_PER_SCHEME, check_iri_scheme
 from askwol.models import Status
 
 
@@ -89,3 +89,20 @@ def test_host_comparison_is_case_insensitive():
     r = check_iri_scheme(g, {})
     assert r.status == Status.WARN
     assert r.conflicts[0].host == "example.org/"
+
+
+def test_the_examples_do_not_depend_on_the_order_the_graph_is_read_in():
+    terms = [URIRef(f"https://example.org/T{index:02d}") for index in range(12)]
+    forwards, backwards = Graph(), Graph()
+    for term in terms:
+        forwards.add((term, RDF.type, OWL.Class))
+    for term in reversed(terms):
+        backwards.add((term, RDF.type, OWL.Class))
+
+    first = check_iri_scheme(forwards, {})
+    second = check_iri_scheme(backwards, {})
+
+    examples = {h.host: h.examples for h in first.hosts}["example.org/"]
+    assert examples == [str(term) for term in terms[:EXAMPLES_PER_SCHEME]]
+    assert {h.host: h.examples for h in second.hosts}["example.org/"] == examples
+    assert {h.host: h.count for h in first.hosts}["example.org/"] == len(terms)
