@@ -169,7 +169,7 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ASKWOL_RATE_LIMIT` | `20` | Validation requests per client IP per minute, per worker; `0` disables. |
-| `ASKWOL_CACHE_TTL` | 4 weeks for examples | Report cache lifetime in seconds. Other URLs are checked for changes on each request. |
+| `ASKWOL_CACHE_TTL` | 4 weeks for examples | Report cache lifetime in seconds. Each visit checks the online source. A source change or an expired report triggers validation. |
 | `ASKWOL_VALIDATION_TIMEOUT` | `300` | Maximum seconds per web job. |
 | `ASKWOL_MAX_CONCURRENT_VALIDATIONS` | `2` | Concurrent web jobs per worker. |
 | `ASKWOL_MAX_TRIPLES` | `500000` | Maximum triples per ontology. |

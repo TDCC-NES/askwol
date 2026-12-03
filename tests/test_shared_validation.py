@@ -94,12 +94,29 @@ async def test_requests_for_an_expired_example_share_one_refresh(shared, monkeyp
 
     async with client:
         responses = await asyncio.gather(*[client.get("/validate", params={"url": url}) for _ in range(5)])
+        assert route.call_count == 1
         cached = await client.get("/validate", params={"url": url})
 
     assert [r.status_code for r in responses] == [200] * 5
     assert "Earlier report" not in cached.text
     assert validated == [url]
-    assert route.call_count == 1
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_requests_for_an_edited_example_share_one_validation(shared):
+    client, validated, _ = shared
+    url = EXAMPLE_ONTOLOGIES[0].url
+    result_cache.store(url, "<h1>Earlier report</h1>", content_digest=result_cache.digest(TURTLE), root_path="")
+    respx.get(url).mock(return_value=_serve(OTHER_TURTLE))
+
+    async with client:
+        responses = await asyncio.gather(*[client.get("/validate", params={"url": url}) for _ in range(5)])
+
+    assert [r.status_code for r in responses] == [200] * 5
+    assert len({r.text for r in responses}) == 1
+    assert validated == [url]
 
 
 @pytest.mark.asyncio

@@ -524,14 +524,14 @@ def _cached_report(html: str, stored_at: float, *, stale: bool = False) -> HTMLR
 
 async def _url_report(request: Request, url: str, client_ip: str | None) -> HTMLResponse:
     example = url in EXAMPLE_URLS
-    if example:
-        cached = result_cache.load_example(url, root_path=ROOT_PATH)
-        if cached is not None:
-            return _cached_report(*cached)
-    if _rate_limited(client_ip):
+    # Check the source of a fresh example before charging the validation budget.
+    has_fresh_example = example and result_cache.load_example(url, root_path=ROOT_PATH) is not None
+    if not has_fresh_example and _rate_limited(client_ip):
         return HTMLResponse(f"<p>{_RATE_LIMIT_MESSAGE}</p>", status_code=429)
 
     with progress.track(client_ip, url, steps=progress.URL_FLOW):
+        if has_fresh_example:
+            return await _unless_client_disconnects(request, _validate_url(url, rate_limit_ip=client_ip))
         if example:
             async def refresh() -> _Validated:
                 cached = result_cache.load_example(url, root_path=ROOT_PATH)
@@ -548,7 +548,7 @@ def _html_input_error(source: str, exc: Exception, status_code: int = 422) -> HT
     return HTMLResponse(_apply_prefix(render_report(_input_error_report(source, exc))), status_code=status_code)
 
 
-async def _validate_url(url: str) -> HTMLResponse:
+async def _validate_url(url: str, *, rate_limit_ip: str | None = None) -> HTMLResponse:
     try:
         raw_url = _github_raw_url(url)
         if raw_url:
@@ -601,8 +601,13 @@ async def _validate_url(url: str) -> HTMLResponse:
         return _html_input_error(url, exc)
 
     content_digest = result_cache.digest(content)
-    example = url in EXAMPLE_URLS
-    if not example:
+    if url in EXAMPLE_URLS:
+        cached_example = result_cache.load_example(url, content_digest=content_digest, root_path=ROOT_PATH)
+        if cached_example is not None:
+            return _cached_report(*cached_example)
+        if _rate_limited(rate_limit_ip):
+            return HTMLResponse(f"<p>{_RATE_LIMIT_MESSAGE}</p>", status_code=429)
+    else:
         cached = result_cache.load(url, content_digest=content_digest, root_path=ROOT_PATH)
         if cached is not None:
             return HTMLResponse(cached, headers={result_cache.REPORT_CACHE_HEADER: "fresh"})
@@ -616,8 +621,6 @@ async def _validate_url(url: str) -> HTMLResponse:
         _store_report(url, validated, content_digest=content_digest, ttl=validated.cache_ttl)
         return validated
 
-    if example:
-        return _report_response(await produce())
     return _report_response(await _validated_once(_shared_key(url, content_digest), produce))
 
 

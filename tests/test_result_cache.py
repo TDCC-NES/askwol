@@ -24,6 +24,7 @@ from askwol.models import (
 from askwol.example_ontologies import (
     EXAMPLE_ONTOLOGIES,
     SAMPLE_CACHE_KEY,
+    SAMPLE_FILENAME,
     SAMPLE_LABEL,
     SAMPLE_URL_PATH,
     sample_ontology_path,
@@ -246,7 +247,7 @@ def test_any_url_is_validated_once_then_served_from_the_cache(url_client):
 
 
 @respx.mock
-def test_cached_example_skips_the_download_and_rate_limit(url_client, monkeypatch):
+def test_unchanged_example_reuses_report_without_using_the_rate_limit(url_client, monkeypatch):
     client, validated, _ = url_client
     monkeypatch.setattr(web, "_rate_limit_buckets", {})
     monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 1)
@@ -258,8 +259,31 @@ def test_cached_example_skips_the_download_and_rate_limit(url_client, monkeypatc
     assert [first.status_code, second.status_code, blocked.status_code] == [200, 200, 429]
     assert "Cached report. Last checked" in second.text
     assert validated == [EXAMPLE_URL]
-    assert route.call_count == 1
+    assert route.call_count == 2
     assert [count for _, count in web._rate_limit_buckets.values()] == [2]
+
+
+@pytest.mark.parametrize(("limit", "expected_status", "validation_count"), [(2, 200, 2), (1, 429, 1)])
+@respx.mock
+def test_edited_example_needs_validation_on_the_next_visit(
+    url_client, monkeypatch, limit, expected_status, validation_count,
+):
+    client, validated, _ = url_client
+    monkeypatch.setattr(web, "_rate_limit_buckets", {})
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", limit)
+    edited = TURTLE + b'<http://example.org/o> a <http://example.org/NewType> .\n'
+    route = respx.get(EXAMPLE_URL).mock(side_effect=[_serve(), _serve(edited)])
+
+    first = client.get("/validate", params={"url": EXAMPLE_URL})
+    second = client.get("/validate", params={"url": EXAMPLE_URL})
+
+    assert first.status_code == 200
+    assert second.status_code == expected_status
+    assert validated == [EXAMPLE_URL] * validation_count
+    expected_content = edited if expected_status == 200 else TURTLE
+    cached_entry = json.loads(_entry_file().read_text(encoding="utf-8"))
+    assert cached_entry["content_digest"] == result_cache.digest(expected_content)
+    assert route.call_count == 2
 
 
 @respx.mock
@@ -292,7 +316,7 @@ def test_an_expired_example_still_serves_a_dated_report_during_an_outage(url_cli
 def test_warm_only_counts_fresh_reports(
     url_client, monkeypatch, tmp_path, scenario, exit_code, cached_count, example_message,
 ):
-    client, _, _ = url_client
+    client, validated, _ = url_client
     http_client = httpx.Client
 
     def request_app(request: httpx.Request) -> httpx.Response:
@@ -325,7 +349,8 @@ def test_warm_only_counts_fresh_reports(
         repeat = runner.invoke(cli.main, command, catch_exceptions=False)
         assert repeat.exit_code == 0, repeat.output
         assert "2 reports, 2 cached" in repeat.output
-        assert source.call_count == 1
+        assert source.call_count == 2
+        assert validated == [example.url, SAMPLE_FILENAME]
 
 
 @respx.mock
