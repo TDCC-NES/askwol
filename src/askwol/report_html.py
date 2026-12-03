@@ -771,7 +771,7 @@ class _HtmlReport:
             self.parts.append('<section class="section">')
             self.parts.append(self._section_heading('license', 'Open licence', i_label))
             self.parts.append(_guide_link('license'))
-            self.parts.append('<p class="subtitle">Ontology-header <code>dcterms:license</code> and <code>schema:license</code> values are checked against known licences. Missing, unrecognised, non-open, non-preferred or multiple licences are recommendations. TDCC prefers a single CC0 or CC BY licence; an unrecognised licence has not been assessed for openness.</p>')
+            self.parts.append('<p class="subtitle">Ontology-header <code>dcterms:license</code>, <code>schema:license</code> and <code>cc:license</code> values are checked against known licences. Missing, unrecognised, non-open, non-preferred or multiple licences are recommendations. TDCC prefers a single CC0 or CC BY licence; an unrecognised licence has not been assessed for openness.</p>')
             license_count = len(lcns.checks)
             plural = "s" if license_count > 1 else ""
             if lcns.checks:

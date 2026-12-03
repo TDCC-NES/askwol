@@ -49,7 +49,7 @@ CHECKS: list[CheckDefinition] = [
     {"report_anchor": "iri-scheme", "title": "IRI scheme", "guide_anchor": "https-http", "category": "basics",
      "description": "each namespace (the base IRI, not just the host) should be referenced under a single URI scheme. `http://example.org/X` and `https://example.org/X` are different IRIs."},
     {"report_anchor": "license", "title": "Open licence", "guide_anchor": "license", "category": "basics",
-     "description": "checks ontology-header `dcterms:license` or `schema:license` values against known licences. Missing, unrecognised, non-open, non-preferred or multiple licences are recommendations; CC0 and CC BY are preferred."},
+     "description": "checks ontology-header `dcterms:license`, `schema:license` and `cc:license` values against known licences. Missing, unrecognised, non-open, non-preferred or multiple licences are recommendations; CC0 and CC BY are preferred."},
     {"report_anchor": "namespaces", "title": "Namespaces", "guide_anchor": "resolvable", "category": "reuse",
      "description": "fetches namespaces with subject-position terms, checks HTTP status, and tries to parse RDF (Turtle, RDF/XML, JSON-LD, N-Triples). Falls back to scanning HTML pages for RDF links."},
     {"report_anchor": "unused-prefixes", "title": "Unused prefixes", "guide_anchor": "prefixes", "category": "reuse",
