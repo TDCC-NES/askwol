@@ -16,7 +16,7 @@ from __future__ import annotations
 from rdflib import Graph, URIRef
 from rdflib.namespace import DCTERMS, OWL, RDF, RDFS
 
-from askwol.iri_utils import local_name as _local_name, ontology_namespaces as _ontology_namespaces
+from askwol.iri_utils import local_name as _local_name, term_namespaces as _term_namespaces
 from askwol.models import InternalTermIssue, InternalTermReference, InternalTermsReport, Status
 
 # rdf:type values that mark a subject as a term the ontology defines itself;
@@ -79,7 +79,7 @@ def check_internal_terms(graph: Graph) -> InternalTermsReport:
             message="no terms are defined in the ontology's own namespace",
         )
 
-    own_ns = _ontology_namespaces(graph)
+    own_ns = _term_namespaces(graph)
     ontology_iris = {str(s) for s in graph.subjects(RDF.type, OWL.Ontology) if isinstance(s, URIRef)}
     version_iris = {
         str(o)

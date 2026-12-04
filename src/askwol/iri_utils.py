@@ -9,6 +9,9 @@ external-vocabulary allowlist only has to be updated in one place.
 
 from __future__ import annotations
 
+from collections import Counter
+from urllib.parse import urlsplit
+
 from rdflib import Graph, URIRef
 from rdflib.namespace import OWL, RDF
 
@@ -33,6 +36,7 @@ EXTERNAL_NAMESPACES = (
     "http://www.w3.org/2006/time#",
     "http://www.w3.org/ns/dcat#",
     "http://www.opengis.net/ont/geosparql#",
+    "http://wikiba.se/ontology#",
 )
 
 
@@ -76,6 +80,22 @@ def ontology_stems(graph: Graph) -> set[str]:
     }
 
 
+_OBO_FILE_SUFFIXES = ("owl", "obo", "ttl", "rdf")
+
+
+def _obo_term_namespace(graph: Graph, ontology_iri: str) -> str | None:
+    """OBO term prefix of ontology IRI such as `.../rxno.owl`."""
+    base, separator, filename = ontology_iri.rpartition("/")
+    stem, dot, extension = filename.rpartition(".")
+    if not separator or not dot or not stem or extension.lower() not in _OBO_FILE_SUFFIXES:
+        return None
+    candidate = f"{base}/{stem.upper()}_"
+    for subject in graph.subjects():
+        if isinstance(subject, URIRef) and str(subject).startswith(candidate):
+            return candidate
+    return None
+
+
 def ontology_namespaces(graph: Graph) -> set[str]:
     """Infer conservative, separator-bounded term namespaces from ontology IRIs.
 
@@ -96,4 +116,32 @@ def ontology_namespaces(graph: Graph) -> set[str]:
             namespaces.add(uri)
         else:
             namespaces.update((uri + "#", uri + "/"))
+        obo = _obo_term_namespace(graph, uri)
+        if obo:
+            namespaces.add(obo)
     return namespaces
+
+
+def term_namespaces(graph: Graph) -> set[str]:
+    """Namespaces this document's own terms sit in."""
+    candidates = ontology_namespaces(graph)
+    if not candidates:
+        return candidates
+    ontologies = {
+        str(subject)
+        for subject in graph.subjects(RDF.type, OWL.Ontology)
+        if isinstance(subject, URIRef)
+    }
+    typed = {
+        str(subject)
+        for subject in graph.subjects(RDF.type, None, unique=True)
+        if isinstance(subject, URIRef) and str(subject) not in ontologies
+    }
+    if not typed or any(uri.startswith(ns) for ns in candidates for uri in typed):
+        return candidates
+    own = [uri for uri in typed if not is_external(uri)]
+    if not own:
+        return candidates
+    hosts = Counter(urlsplit(uri).netloc for uri in own)
+    host = hosts.most_common(1)[0][0]
+    return {namespace_of(uri) for uri in own if urlsplit(uri).netloc == host} or candidates

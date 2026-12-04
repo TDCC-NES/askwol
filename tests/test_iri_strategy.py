@@ -21,13 +21,14 @@ def test_skipped_without_owl_ontology():
     assert r.ontology_iri is None
 
 
-def test_skipped_when_no_terms_in_own_namespace():
+def test_terms_outside_the_ontology_iri_are_still_classified():
     g = Graph()
     _ont(g, "http://example.org/ont")
-    # Only an external term defined here
     g.add((URIRef("http://other.org/Foo"), RDF.type, OWL.Class))
     r = check_iri_strategy(g)
-    assert r.status == Status.SKIP
+    assert r.status == Status.OK
+    assert [ns.namespace for ns in r.namespaces] == ["http://other.org"]
+    assert r.namespaces[0].strategy == "slash"
 
 
 def test_hash_strategy_ok():
@@ -130,4 +131,4 @@ def test_host_root_is_not_treated_as_own_namespace():
     _ont(g, "http://example.org/dataset")
     g.add((URIRef("http://example.org/unrelated/Thing"), RDF.type, OWL.Class))
     r = check_iri_strategy(g)
-    assert r.status == Status.SKIP
+    assert [ns.namespace for ns in r.namespaces] == ["http://example.org/unrelated"]
