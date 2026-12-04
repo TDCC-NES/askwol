@@ -45,6 +45,10 @@ _OK_COLOR = "#2e7d32"
 _NA_COLOR = "#888"
 
 
+MERMAID_VERSION = "12.2.0"
+MERMAID_SRC = f"/static/mermaid-{MERMAID_VERSION}/mermaid-class-bundle.mjs"
+
+
 def _mark(severity: Severity | None, size: str = "1.3em") -> str:
     """The mark for a result: a tick when there is no finding, otherwise the
     glyph of the finding's severity."""
@@ -211,6 +215,7 @@ class _HtmlReport:
         self.parts = [
             "<!DOCTYPE html><html><head><title>Ask Wol: results</title>",
             FAVICON_LINK,
+            f'<link rel="modulepreload" href="{MERMAID_SRC}">' if self.mermaid else "",
             "<style>",
             "  body { font-family: system-ui, sans-serif; max-width: 780px; margin: 40px auto; padding: 0 20px; color: #333; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }",
             "  h1 { margin-bottom: 0.2em; font-size: 1.5em; }",
@@ -1329,41 +1334,92 @@ function showError(msg) {
 let errShown = false;
 function fail(msg) { showError(msg); errShown = true; }
 
-// Load Mermaid via a dynamic import so a blocked or failed load can be caught
-// and reported. A static top-level import would abort the whole script with
-// no visible error, leaving the raw diagram source on screen with no
-// explanation.
 let mermaid;
 try {
-  mermaid = (await import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs")).default;
+  const libraryUrl = document.querySelector('link[rel="modulepreload"][href*="mermaid"]').href;
+  mermaid = (await import(libraryUrl)).default;
 } catch (e) {
   fail('The Mermaid library could not be loaded, so no diagram was produced.\\n\\n'
-    + 'It is fetched from a CDN (cdn.jsdelivr.net). If you are offline, or behind a '
-    + 'firewall, proxy, or Content-Security-Policy that blocks that host, the diagram '
-    + 'cannot render. The rest of the report is unaffected.');
+    + 'It is served by askwol itself, so a content blocker, an extension or a '
+    + 'Content-Security-Policy in this browser is refusing it. The rest of the '
+    + 'report is unaffected.');
 }
 
 if (mermaid) {
+  let stage = 'start';
   try {
-    mermaid.initialize({startOnLoad:false,theme:"neutral",securityLevel:"strict"});
-    // Validate the source first so we can surface the precise syntax error
-    // (mermaid.run swallows parse errors, leaving only an empty container).
+    stage = 'initialize';
+    mermaid.initialize({startOnLoad:false,theme:"neutral",securityLevel:"strict",layout:"dagre",maxTextSize:200000,maxEdges:2000});
     const src = (document.getElementById('mermaid-src') || {}).value || '';
-    if (src) {
+    const holder = document.querySelector('#diagram-viewport pre.mermaid');
+    if (src && holder) {
+      stage = 'render';
       try {
-        await mermaid.parse(src);
+        const drawn = await mermaid.render('askwol-diagram', src);
+        holder.innerHTML = drawn.svg;
+        if (drawn.bindFunctions) drawn.bindFunctions(holder);
       } catch (e) {
-        fail('The Mermaid source is invalid, so the diagram could not be rendered.\\n\\n'
-          + String(e && e.message || e)
-          + '\\n\\nThis is a bug in askwol\\'s diagram generation, not a problem with your ontology. '
-          + 'Use the "Copy Mermaid" button to capture the source for a bug report.');
+        let broken = null;
+        try { await mermaid.parse(src); } catch (pe) { broken = pe; }
+        if (broken) {
+          fail('The Mermaid source is invalid, so the diagram could not be rendered.\\n\\n'
+            + String(broken && broken.message || broken)
+            + '\\n\\nThis is a bug in askwol\\'s diagram generation, not a problem with your ontology. '
+            + 'Use the "Copy Mermaid" button to capture the source for a bug report.');
+        } else {
+          fail('Mermaid failed at render: ' + String(e && e.message || e));
+        }
       }
     }
-    if (!errShown) await mermaid.run();
   } catch (e) {
-    fail(String(e && e.message || e));
+    fail('Mermaid failed at ' + stage + ': ' + String(e && e.message || e));
   }
 }
+function centralClass(src) {
+  const labels = new Map(), degree = new Map(), parents = new Map();
+  const link = (from, to, sub) => {
+    degree.set(from, (degree.get(from) || 0) + 1);
+    degree.set(to, (degree.get(to) || 0) + 1);
+    if (sub) {
+      if (!parents.has(to)) parents.set(to, []);
+      parents.get(to).push(from);
+    }
+  };
+  for (const raw of src.split('\\n')) {
+    const line = raw.trim();
+    if (line.indexOf('class ') === 0) {
+      const open = line.indexOf('["'), close = line.lastIndexOf('"]');
+      if (open > 0 && close > open) labels.set(line.slice(6, open).trim(), line.slice(open + 2, close));
+      continue;
+    }
+    const arrow = line.indexOf(' <|-- ') >= 0 ? ' <|-- ' : (line.indexOf(' --> ') >= 0 ? ' --> ' : '');
+    if (!arrow) continue;
+    const at = line.indexOf(arrow);
+    const from = line.slice(0, at).trim();
+    let to = line.slice(at + arrow.length).trim();
+    const labelled = to.indexOf(' :');
+    if (labelled > 0) to = to.slice(0, labelled).trim();
+    link(from, to, arrow === ' <|-- ');
+  }
+  const below = new Map();
+  for (const node of labels.keys()) {
+    const seen = new Set(), stack = (parents.get(node) || []).slice();
+    while (stack.length) {
+      const up = stack.pop();
+      if (up === node || seen.has(up)) continue;
+      seen.add(up);
+      below.set(up, (below.get(up) || 0) + 1);
+      for (const higher of (parents.get(up) || [])) stack.push(higher);
+    }
+  }
+  let best = null;
+  for (const id of labels.keys()) {
+    const score = (below.get(id) || 0) + (degree.get(id) || 0);
+    if (score > 0 && (!best || score > best.score)) best = {id: id, score: score};
+  }
+  return best ? (labels.get(best.id) || null) : null;
+}
+
 const svg = vp && vp.querySelector('svg');
 if (!svg) {
   if (!errShown) {
@@ -1386,8 +1442,8 @@ if (!svg) {
     const vb = svg.viewBox.baseVal;
     origX = vb.x; origY = vb.y; origW = vb.width; origH = vb.height;
   }
-  // Remember pristine values for export (before aspect-ratio padding)
-  const pristineX = origX, pristineY = origY, pristineW = origW, pristineH = origH;
+  // Remember the drawn size for export, before aspect-ratio padding
+  const drawnX = origX, drawnY = origY, drawnW = origW, drawnH = origH;
 
   // Fill the container  -  disable preserveAspectRatio so viewBox maps 1:1
   svg.removeAttribute('style');
@@ -1399,7 +1455,11 @@ if (!svg) {
   // Adjust viewBox to match container aspect ratio so mapping is 1:1
   const cW = vp.clientWidth, cH = vp.clientHeight;
   const cAR = cW / cH, sAR = origW / origH;
-  if (cAR > sAR) {
+  if (drawnW <= cW && drawnH <= cH) {
+    origX = drawnX - (cW - drawnW) / 2;
+    origY = drawnY - (cH - drawnH) / 2;
+    origW = cW; origH = cH;
+  } else if (cAR > sAR) {
     // Container wider: expand viewBox width
     const nw = origH * cAR;
     origX -= (nw - origW) / 2; origW = nw;
@@ -1407,6 +1467,39 @@ if (!svg) {
     // Container taller: expand viewBox height
     const nh = origW / cAR;
     origY -= (nh - origH) / 2; origH = nh;
+  }
+
+  const FLOOR_PX = 4, ZOOM_TO_PX = 10, WHOLE_VIEW_SHARE = 0.8;
+  const heightFitWidth = drawnH * cW / cH;
+  if (drawnH > cH && drawnW / drawnH > cW / cH
+      && heightFitWidth < drawnW * WHOLE_VIEW_SHARE) {
+    origX = drawnX; origY = drawnY;
+    origH = drawnH; origW = heightFitWidth;
+    let hubX = null, hubY = null;
+    const hub = centralClass((document.getElementById('mermaid-src') || {}).value || '');
+    const ctm = svg.getScreenCTM();
+    if (hub && ctm) {
+      const toUser = ctm.inverse();
+      for (const node of svg.querySelectorAll('g.node')) {
+        const name = node.querySelector('.nodeLabel, text');
+        if (!name || name.textContent.trim() !== hub) continue;
+        const r = node.getBoundingClientRect();
+        if (!r.width || !r.height) break;
+        const middle = new DOMPoint(r.left + r.width / 2, r.top + r.height / 2).matrixTransform(toUser);
+        hubX = middle.x; hubY = middle.y;
+        break;
+      }
+    }
+    const label = svg.querySelector('.nodeLabel');
+    const labelPx = (label && parseFloat(getComputedStyle(label).fontSize)) || 16;
+    if (hubX !== null && labelPx * cH / drawnH < FLOOR_PX) {
+      origH = Math.min(cH * labelPx / ZOOM_TO_PX, drawnH);
+      origW = origH * cW / cH;
+      origY = Math.min(Math.max(hubY - origH / 2, drawnY), drawnY + Math.max(0, drawnH - origH));
+    }
+    if (hubX !== null) {
+      origX = Math.min(Math.max(hubX - origW / 2, drawnX), drawnX + Math.max(0, drawnW - origW));
+    }
   }
 
   let curX = origX, curY = origY, curW = origW, curH = origH;
@@ -1459,9 +1552,9 @@ if (!svg) {
   // Build a clean, exportable SVG (original size, preserved aspect ratio)
   function buildExportSVG() {
     const clone = svg.cloneNode(true);
-    clone.setAttribute('viewBox', `${pristineX} ${pristineY} ${pristineW} ${pristineH}`);
-    clone.setAttribute('width', String(pristineW));
-    clone.setAttribute('height', String(pristineH));
+    clone.setAttribute('viewBox', `${drawnX} ${drawnY} ${drawnW} ${drawnH}`);
+    clone.setAttribute('width', String(drawnW));
+    clone.setAttribute('height', String(drawnH));
     clone.setAttribute('preserveAspectRatio', 'xMidYMid meet');
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
@@ -1488,9 +1581,11 @@ if (!svg) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      const scale = 2;
-      const w = Math.max(1, Math.round(pristineW * scale));
-      const h = Math.max(1, Math.round(pristineH * scale));
+      const MAX_DIM = 16384, MAX_AREA = 64e6;
+      const scale = Math.max(0.05, Math.min(2, MAX_DIM / drawnW, MAX_DIM / drawnH,
+                                            Math.sqrt(MAX_AREA / (drawnW * drawnH))));
+      const w = Math.min(MAX_DIM, Math.max(1, Math.round(drawnW * scale)));
+      const h = Math.min(MAX_DIM, Math.max(1, Math.round(drawnH * scale)));
       const canvas = document.createElement('canvas');
       canvas.width = w; canvas.height = h;
       const ctx = canvas.getContext('2d');
@@ -1500,7 +1595,7 @@ if (!svg) {
       try {
         canvas.toBlob((blob) => {
           if (blob) triggerDownload(blob, 'ontology-diagram.png');
-          else alert('PNG conversion failed (empty blob).');
+          else alert('Diagram too large for PNG. Use Download SVG.');
         }, 'image/png');
       } catch (e) {
         alert('Could not export PNG: ' + e.message + '\\nTry the SVG download instead.');

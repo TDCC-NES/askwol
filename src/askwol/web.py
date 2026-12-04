@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import ipaddress
 import os
 import tempfile
 import threading
 import time
+from functools import lru_cache
 from html import escape
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -44,7 +46,7 @@ from askwol.input_utils import (
 )
 from askwol.models import InputDiagnostic, ValidationReport
 from askwol.network import MAX_SOURCE_BYTES
-from askwol.report_html import render_report
+from askwol.report_html import MERMAID_SRC, render_report
 from askwol.resolver import block_private_network_requests
 from askwol.stats_web import create_stats_router
 from askwol.templates import GUIDE_HTML, UPLOAD_HTML
@@ -223,6 +225,10 @@ class _NoindexOpenapiMiddleware:
 app.add_middleware(_NoindexOpenapiMiddleware)
 
 
+MERMAID_BASE = str(Path(MERMAID_SRC).parent)
+MERMAID_DIR = STATIC_DIR / Path(MERMAID_SRC).parent.name
+
+
 class _CachedStaticFiles(StaticFiles):
     """Static files that browsers may keep for a week; the brand images rarely change."""
 
@@ -230,6 +236,26 @@ class _CachedStaticFiles(StaticFiles):
         response = super().file_response(*args, **kwargs)
         response.headers["Cache-Control"] = "public, max-age=604800"
         return response
+
+
+@lru_cache(maxsize=256)
+def _mermaid_gzipped(name: str) -> bytes:
+    return gzip.compress((MERMAID_DIR / name).read_bytes(), 6)
+
+
+@app.get(f"{MERMAID_BASE}/{{name:path}}", include_in_schema=False)
+async def mermaid_library(name: str, request: Request) -> Response:
+    """The Mermaid build the reports draw their diagrams with."""
+    wanted = (MERMAID_DIR / name).resolve()
+    if wanted.suffix != ".mjs" or not wanted.is_file() or MERMAID_DIR.resolve() not in wanted.parents:
+        return Response(status_code=404)
+    headers = {"Cache-Control": "public, max-age=604800"}
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        return Response(
+            _mermaid_gzipped(name), media_type="text/javascript",
+            headers={**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+        )
+    return FileResponse(wanted, media_type="text/javascript", headers=headers)
 
 
 app.mount("/static", _CachedStaticFiles(directory=STATIC_DIR), name="static")
