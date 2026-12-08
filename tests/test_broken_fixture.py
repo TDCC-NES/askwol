@@ -47,7 +47,8 @@ async def test_broken_example_populates_every_check(cache, skip_resolution):
     assert report.iri_scheme is not None and report.iri_scheme.status == Status.WARN
     assert "w3id.org/askwol/broken/" in {c.host for c in report.iri_scheme.conflicts}
 
-    assert report.internal_terms is not None and report.internal_terms.status == Status.FAIL
+    expected = Status.WARN if skip_resolution else Status.FAIL
+    assert report.internal_terms is not None and report.internal_terms.status == expected
     assert "hasNickname" in {i.display_name for i in report.internal_terms.undefined}
     assert report.term_inventory is not None and report.term_inventory.status == Status.WARN
     assert {"badFormat", "HasOwner"} <= {i.display_name for i in report.term_inventory.naming_issues}

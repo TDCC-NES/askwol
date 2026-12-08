@@ -57,7 +57,7 @@ CHECKS: list[CheckDefinition] = [
     {"report_anchor": "external-terms", "title": "External term definitions", "guide_anchor": "external-terms", "category": "reuse",
      "description": "checks whether external subject IRIs occur in the retrieved vocabulary RDF. Terms not found there and upstream deprecation are warnings. Predicate-only and object-only references are excluded."},
     {"report_anchor": "internal-terms", "title": "Internal term definitions", "guide_anchor": "internal-terms", "category": "structure",
-     "description": "flags terms in the ontology's own namespace that are referenced but never defined. Usually a typo or a forgotten declaration."},
+     "description": "flags terms in the ontology's own namespace that are referenced but never defined here or in a direct import. Usually a typo or a forgotten declaration."},
     {"report_anchor": "term-inventory", "title": "Term inventory & naming", "guide_anchor": "term-inventory", "category": "structure",
      "description": "categorises every internal term and checks capitalisation: classes start uppercase, properties lowercase. Coded identifiers are exempt."},
     {"report_anchor": "domains-ranges", "title": "Domains & ranges", "guide_anchor": "domains-ranges", "category": "structure",

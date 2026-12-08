@@ -170,6 +170,13 @@ def compact_report(report: ValidationReport) -> CompactValidationReport:
                 result = CheckCoverage(check=check, status="unavailable")
             elif check == "imports":
                 result = _resolution_coverage(check, [item.resolution.status for item in section.checks])
+            elif check == "internal-terms" and (
+                section.unchecked_imports or section.unresolved_imports
+            ):
+                result = CheckCoverage(
+                    check=check, status="partial",
+                    message="An import could not be read, so some terms could not be confirmed.",
+                )
             elif getattr(section, "status", None) == Status.SKIP:
                 result = CheckCoverage(check=check, status="skipped", message=getattr(section, "message", None))
             else:

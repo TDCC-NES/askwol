@@ -621,10 +621,9 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   explicitly. askwol reports an import that does not resolve as a
   <strong>warning</strong>.</div>
   <div class="tip">askwol checks direct imports only; nested imports are not
-  followed. Each target must provide parseable RDF. It
-  never merges their content into the checks that run on your ontology.
-  Every other check, including the reasoner, runs on your ontology document
-  alone.</div>
+  followed. Each target must provide parseable RDF. Imported content is not
+  merged into the other checks, including the reasoner, but a term defined in a
+  direct import counts as defined.</div>
 """,
     },
     {
@@ -911,7 +910,9 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   appears as the <strong>subject</strong> of at least one triple, and as
   <strong>referenced</strong> when it appears as a predicate or object. A term
   in your own namespace that is referenced but never defined is reported as
-  a <strong>warning</strong>.
+  a <strong>warning</strong>. A term defined in a direct import counts as
+  defined. When import resolution is skipped, a term an import might define is
+  reported as <strong>unconfirmed</strong>.
   Internal namespaces are inferred from ontology IRIs using hash/slash
   boundaries; a separate term namespace cannot reliably be inferred.
   External vocabulary terms are covered by the
