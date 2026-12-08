@@ -13,6 +13,7 @@ def apply_prefix(html: str, root_path: str) -> str:
         .replace('href="docs"', f'href="{root_path}/docs"')
         .replace('action="validate"', f'action="{root_path}/validate"')
         .replace('="static/', f'="{root_path}/static/')
+        .replace('href="/static/', f'href="{root_path}/static/')
         .replace('data-progress-url="validate/progress"', f'data-progress-url="{root_path}/validate/progress"')
         .replace('href="validate/sample"', f'href="{root_path}/validate/sample"')
         .replace('href="ontologies/sample.ttl"', f'href="{root_path}/ontologies/sample.ttl"')
