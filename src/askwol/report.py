@@ -220,7 +220,7 @@ class _MarkdownReport:
                 self.w(f"| **Internal terms referenced but not defined** | **{len(it.undefined)}** |")
         reasoner = self.report.reasoner
         if reasoner:
-            self.w(f"| Contradictions | {'detected' if reasoner.inconsistent_individuals else 'none detected'} |")
+            self.w(f"| Contradictions | {'detected' if reasoner.consistent is False else 'none detected'} |")
             if reasoner.unsatisfiable_classes:
                 self.w(f"| Unsatisfiable classes | {len(reasoner.unsatisfiable_classes)} |")
         if self.fail_terms:
@@ -945,10 +945,7 @@ def _overview_line(report: ValidationReport, anchor: str, view: ReportView) -> t
             return None
         if not view.summary.for_check("reasoner"):
             return True, "no contradictions detected"
-        return True, (
-            f"{len(reasoner.inconsistent_individuals)} inconsistent individual(s), "
-            f"{len(reasoner.unsatisfiable_classes)} unsatisfiable class(es)"
-        )
+        return True, reasoner.contradiction_summary()
     return None
 
 
@@ -1406,8 +1403,7 @@ class _ConsoleReport:
             else:
                 self.console.print(_flag(
                     worst_severity(reasoner.findings()),
-                    f"Reasoner checks  -  {len(reasoner.inconsistent_individuals)} inconsistent individual(s), "
-                    f"{len(reasoner.unsatisfiable_classes)} unsatisfiable class(es)",
+                    f"Reasoner checks  -  {reasoner.contradiction_summary()}",
                 ))
             reasoner_table = Table(title="Reasoner checks", show_lines=True)
             self.console.print(Text(REASONER_SCOPE, style="dim"))

@@ -640,6 +640,8 @@ class ReasonerReport(BaseModel):
         description="False when these checks detect a contradiction; null when consistency is not established.",
     )
     inconsistent_individuals: list[str] = Field(default_factory=list)
+    key_collisions: list[str] = Field(default_factory=list)
+    cardinality_contradictions: list[str] = Field(default_factory=list)
     unsatisfiable_classes: list[str] = Field(default_factory=list)
     checks: list[ReasonerCheck] = Field(default_factory=list)
 
@@ -648,9 +650,30 @@ class ReasonerReport(BaseModel):
             Finding.of(Rule.INCONSISTENT_INDIVIDUAL, iri, "Named individual has disjoint class memberships or belongs to owl:Nothing under OWL RL/RDF rules.")
             for iri in self.inconsistent_individuals
         ] + [
+            Finding.of(Rule.KEY_COLLISION, iri, "Named individual shares every owl:hasKey value with an individual declared owl:differentFrom.")
+            for iri in self.key_collisions
+        ] + [
+            Finding.of(Rule.CARDINALITY_CONTRADICTION, iri, "Named individual has more values for a property than its maximum cardinality restriction allows.")
+            for iri in self.cardinality_contradictions
+        ] + [
             Finding.of(Rule.UNSATISFIABLE_CLASS, iri, "Named class is unsatisfiable under the selected OWL RL/RDF checks.")
             for iri in self.unsatisfiable_classes
         ]
+
+    def contradiction_summary(self) -> str:
+        """One line naming what the reasoner checks found, for the terminal."""
+        kinds = (
+            (self.inconsistent_individuals, "inconsistent individual", "inconsistent individuals"),
+            (self.key_collisions, "key collision", "key collisions"),
+            (self.cardinality_contradictions, "cardinality contradiction", "cardinality contradictions"),
+            (self.unsatisfiable_classes, "unsatisfiable class", "unsatisfiable classes"),
+        )
+        found = [
+            f"{len(items)} {singular if len(items) == 1 else plural}"
+            for items, singular, plural in kinds
+            if items
+        ]
+        return ", ".join(found) if found else "no contradictions detected"
 
     def findings_for_check(self, key: str) -> list[Finding]:
         findings = self.findings()
@@ -658,6 +681,8 @@ class ReasonerReport(BaseModel):
             return findings
         rule = {
             "inconsistent_individuals": Rule.INCONSISTENT_INDIVIDUAL,
+            "key_collisions": Rule.KEY_COLLISION,
+            "cardinality_contradictions": Rule.CARDINALITY_CONTRADICTION,
             "unsatisfiable_classes": Rule.UNSATISFIABLE_CLASS,
         }[key]
         return [finding for finding in findings if finding.rule == rule]

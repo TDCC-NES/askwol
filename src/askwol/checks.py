@@ -21,7 +21,8 @@ class CheckDefinition(TypedDict):
 
 REASONER_SCOPE = (
     "Selected OWL RL/RDF checks for contradictory class memberships of named "
-    "individuals and unsatisfiable internal classes in the current document; imports excluded. "
+    "individuals, unsatisfiable internal classes, and contradictions of the owl:hasKey and "
+    "maximum cardinality restrictions declared in the document; imports excluded. "
     "Passing these checks does not establish consistency or OWL 2 DL conformance."
 )
 DATATYPE_SCOPE = (
