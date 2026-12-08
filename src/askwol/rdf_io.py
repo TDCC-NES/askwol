@@ -23,7 +23,7 @@ from askwol.input_utils import (
     select_rdf_format,
     validate_base_uri,
 )
-from askwol.network import DEFAULT_TIMEOUT, MAX_CONTEXT_BYTES, fetch_document
+from askwol.network import DEFAULT_TIMEOUT, MAX_CONTEXT_BYTES, MAX_SOURCE_BYTES, fetch_document
 from askwol.parse_diagnostics import annotate_parse_error
 
 MAX_CONTEXTS = 32
@@ -211,7 +211,7 @@ def load_rdf_source(
         content, final_url, content_type = fetch_document(
             source_text, accept="text/turtle, application/rdf+xml;q=0.9, application/ld+json;q=0.8, "
             "application/n-triples;q=0.7, text/n3;q=0.6, */*;q=0.1",
-            **timeout_options,
+            max_bytes=MAX_SOURCE_BYTES, **timeout_options,
         )
         format = select_rdf_format(final_url, content_type=content_type, format=format)
         base_uri = base_uri or final_url

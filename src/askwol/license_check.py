@@ -7,13 +7,17 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from rdflib import Graph
+from rdflib import Graph, Namespace
 from rdflib.namespace import DCTERMS, OWL, RDF, SDO
 
 from askwol.models import LicenseCheck, LicenseReport, Status
 
 LICENSE_FILE = "licenses.json"
 JSON_DIR = Path(__file__).resolve().parent / "json"
+
+CC = Namespace("http://creativecommons.org/ns#")
+SCHEMA_HTTP = Namespace("http://schema.org/")
+LICENSE_PREDICATES = (DCTERMS.license, SDO.license, SCHEMA_HTTP.license, CC.license)
 
 _CC_VERSIONS = ("1.0", "2.0", "2.5", "3.0", "4.0")
 _CC_FAMILIES = {
@@ -96,7 +100,7 @@ def check_license(graph: Graph) -> LicenseReport:
     values = {
         str(value)
         for ontology in graph.subjects(RDF.type, OWL.Ontology)
-        for predicate in (DCTERMS.license, SDO.license)
+        for predicate in LICENSE_PREDICATES
         for value in graph.objects(ontology, predicate)
     }
     checks: list[LicenseCheck] = []

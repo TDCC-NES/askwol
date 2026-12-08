@@ -83,6 +83,31 @@ def test_static_urls_are_prefixed_behind_a_sub_path(client, monkeypatch):
     assert 'content="https://lod-4tu.tudelft.nl/askwol/static/wollie-og.png"' in html
 
 
+@pytest.mark.parametrize("root_path", ["", "/askwol"])
+def test_report_loads_mermaid_from_the_app(root_path, monkeypatch):
+    monkeypatch.setattr(web, "ROOT_PATH", root_path)
+    monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 0)
+    ontology = b"""\
+@prefix : <urn:askwol:example:> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+: a owl:Ontology .
+:Example a owl:Class .
+"""
+
+    with TestClient(web.app, root_path=root_path) as client:
+        report = client.post(
+            f"{root_path}/validate", files={"file": ("example.ttl", ontology, "text/turtle")},
+        )
+        assert report.status_code == 200
+        preload = re.search(r'<link rel="modulepreload" href="([^"]+)">', report.text)
+        assert preload is not None
+        module_url = preload.group(1)
+        assert module_url.startswith(f"{root_path}/static/")
+        module = client.get(module_url)
+        assert module.status_code == 200
+        assert module.headers["content-type"].startswith("text/javascript")
+
+
 def test_static_route_cannot_read_files_outside_its_folder(client):
     assert client.get("/static/../web.py").status_code == 404
     assert client.get("/static/%2e%2e/web.py").status_code == 404

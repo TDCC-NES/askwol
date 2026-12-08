@@ -782,7 +782,7 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   <p>Declare it with <code>dcterms:license</code> in the ontology header:</p>
   <pre>&lt;https://example.org/my-ontology&gt; a owl:Ontology ;
     dcterms:license &lt;https://creativecommons.org/publicdomain/zero/1.0/&gt; .</pre>
-  <div class="tip">askwol checks <code>dcterms:license</code> and <code>schema:license</code> values on ontology headers against known licences. A missing, unrecognised, non-open, non-preferred or multiple licence declaration is a recommendation. Unrecognised means openness could not be established; it does not mean non-open.</div>
+  <div class="tip">askwol checks <code>dcterms:license</code>, <code>schema:license</code> and <code>cc:license</code> values on ontology headers against known licences. A missing, unrecognised, non-open, non-preferred or multiple licence declaration is a recommendation. Unrecognised means openness could not be established; it does not mean non-open.</div>
 """,
     },
     {

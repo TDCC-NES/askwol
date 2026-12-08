@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import ipaddress
 import os
 import tempfile
 import threading
 import time
+from functools import lru_cache
 from html import escape
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -43,7 +45,8 @@ from askwol.input_utils import (
     github_raw_url as _github_raw_url,
 )
 from askwol.models import InputDiagnostic, ValidationReport
-from askwol.report_html import render_report
+from askwol.network import MAX_SOURCE_BYTES
+from askwol.report_html import MERMAID_SRC, render_report
 from askwol.resolver import block_private_network_requests
 from askwol.stats_web import create_stats_router
 from askwol.templates import GUIDE_HTML, UPLOAD_HTML
@@ -69,7 +72,7 @@ ROOT_PATH = os.environ.get("ASKWOL_ROOT_PATH", "").rstrip("/")
 # Generous cap for ontology uploads - real Turtle, RDF/XML, or JSON-LD files
 # are almost always a few MB at most. Bounds memory and disk use against
 # oversized or abusive uploads.
-MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+MAX_UPLOAD_SIZE = MAX_SOURCE_BYTES
 
 # Shared per-IP throttle for validation, since each request can
 # trigger many outbound HTTP fetches (namespaces, imports). In-memory only, so
@@ -222,6 +225,10 @@ class _NoindexOpenapiMiddleware:
 app.add_middleware(_NoindexOpenapiMiddleware)
 
 
+MERMAID_BASE = str(Path(MERMAID_SRC).parent)
+MERMAID_DIR = STATIC_DIR / Path(MERMAID_SRC).parent.name
+
+
 class _CachedStaticFiles(StaticFiles):
     """Static files that browsers may keep for a week; the brand images rarely change."""
 
@@ -229,6 +236,26 @@ class _CachedStaticFiles(StaticFiles):
         response = super().file_response(*args, **kwargs)
         response.headers["Cache-Control"] = "public, max-age=604800"
         return response
+
+
+@lru_cache(maxsize=256)
+def _mermaid_gzipped(name: str) -> bytes:
+    return gzip.compress((MERMAID_DIR / name).read_bytes(), 6)
+
+
+@app.get(f"{MERMAID_BASE}/{{name:path}}", include_in_schema=False)
+async def mermaid_library(name: str, request: Request) -> Response:
+    """The Mermaid build the reports draw their diagrams with."""
+    wanted = (MERMAID_DIR / name).resolve()
+    if wanted.suffix != ".mjs" or not wanted.is_file() or MERMAID_DIR.resolve() not in wanted.parents:
+        return Response(status_code=404)
+    headers = {"Cache-Control": "public, max-age=604800"}
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        return Response(
+            _mermaid_gzipped(name), media_type="text/javascript",
+            headers={**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+        )
+    return FileResponse(wanted, media_type="text/javascript", headers=headers)
 
 
 app.mount("/static", _CachedStaticFiles(directory=STATIC_DIR), name="static")
@@ -523,13 +550,21 @@ async def _run_validation(tmp_path: Path, source_name: str, base_uri: str | None
 
 
 _API_REPORT = ValidationReport | CompactValidationReport
+_API_UPLOAD_LIMIT = (
+    f"{MAX_UPLOAD_SIZE // (1024 * 1024)} MiB"
+    if MAX_UPLOAD_SIZE % (1024 * 1024) == 0
+    else f"{MAX_UPLOAD_SIZE:,} bytes"
+)
 _API_RESPONSES = {
     200: {"description": "Validation completed; inspect findings and check coverage"},
     422: {
         "model": _API_REPORT | ApiValidationError,
         "description": "Input or RDF parse-error report, or invalid request with a detail list",
     },
-    413: {"model": ApiError, "description": "Ontology file or JSON request exceeds the 20 MiB size limit"},
+    413: {
+        "model": ApiError,
+        "description": f"Ontology file or JSON request exceeds the size limit of {_API_UPLOAD_LIMIT}",
+    },
     429: {"model": ApiError, "description": "Too many requests from this client"},
     503: {"model": ApiError, "description": "Too many concurrent validations; retry later"},
     504: {"model": ApiError, "description": "Validation exceeded its time limit"},
@@ -642,7 +677,7 @@ async def _read_content_capped(request: Request) -> bytes:
     description=(
         "Set `format` and provide `content` as RDF source text or, for JSON-LD, an object or array. "
         "Optional `base_uri` resolves relative IRIs. "
-        "The complete JSON request is limited to 20 MiB.\n\n" + render_checks_api_description()
+        f"The complete JSON request is limited to {_API_UPLOAD_LIMIT}.\n\n" + render_checks_api_description()
     ),
     tags=["validation"],
     responses={**_API_RESPONSES, 415: {"model": ApiError, "description": "Content-Type must be application/json"}},
