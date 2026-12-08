@@ -12,6 +12,7 @@ import time
 from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import NamedTuple
 
 DEFAULT_TTL_SECONDS = 0.0
 DEFAULT_EXAMPLE_TTL_SECONDS = 28 * 24 * 60 * 60
@@ -150,16 +151,30 @@ def _number_in(entry: dict, field: str) -> float:
         return 0.0
 
 
-def load(key: str, *, content_digest: str, root_path: str) -> str | None:
+def _string_in(entry: dict[str, object], field: str) -> str | None:
+    value = entry.get(field)
+    return value if isinstance(value, str) else None
+
+
+class Cached(NamedTuple):
+    """Report from the cache with the validators that fetched it."""
+
+    html: str
+    stored_at: float
+    content_digest: str | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+
+
+def load(key: str, *, content_digest: str, root_path: str) -> Cached | None:
     """Cached report for these bytes."""
-    report = _load(key, content_digest=content_digest, root_path=root_path, ttl=ttl_seconds())
-    return report[0] if report is not None else None
+    return _load(key, content_digest=content_digest, root_path=root_path, ttl=ttl_seconds())
 
 
 def load_example(
     key: str, *, root_path: str, content_digest: str | None = None,
-) -> tuple[str, float] | None:
-    """Fresh example report and its check time, without fetching the source."""
+) -> Cached | None:
+    """Fresh example report from the cache, without fetching the source."""
     return _load(
         key, content_digest=content_digest, root_path=root_path,
         ttl=env_number("ASKWOL_CACHE_TTL", DEFAULT_EXAMPLE_TTL_SECONDS),
@@ -168,7 +183,7 @@ def load_example(
 
 def _load(
     key: str, *, content_digest: str | None, root_path: str, ttl: float,
-) -> tuple[str, float] | None:
+) -> Cached | None:
     if not caching_enabled():
         return None
     path = _entry_path(key)
@@ -192,10 +207,13 @@ def _load(
     if not isinstance(html, str) or not html:
         return None
     touch(path)
-    return html, stored_at
+    return Cached(
+        html, stored_at, _string_in(entry, "content_digest"),
+        _string_in(entry, "etag"), _string_in(entry, "last_modified"),
+    )
 
 
-def load_stale(key: str, *, root_path: str) -> tuple[str, float] | None:
+def load_stale(key: str, *, root_path: str) -> Cached | None:
     """Newest entry for this source."""
     if not caching_enabled():
         return None
@@ -205,19 +223,23 @@ def load_stale(key: str, *, root_path: str) -> tuple[str, float] | None:
             entry["key"] != key
             or entry["root_path"] != root_path
             or entry["version"] != askwol_version()
+            or entry.get("code") != code_signature()
         ):
             return None
         html = entry["html"]
         stored_at = float(entry.get("stored_at") or 0.0)
+        digest = _string_in(entry, "content_digest")
+        etag, last_modified = _string_in(entry, "etag"), _string_in(entry, "last_modified")
     except (OSError, ValueError, TypeError, KeyError):
         return None
     if not isinstance(html, str) or not html:
         return None
-    return html, stored_at
+    return Cached(html, stored_at, digest, etag, last_modified)
 
 
 def store(
     key: str, html: str, *, content_digest: str, root_path: str, ttl: float | None = None,
+    etag: str | None = None, last_modified: str | None = None,
 ) -> bool:
     """Store the report and report whether it was kept."""
     if not caching_enabled():
@@ -231,6 +253,8 @@ def store(
         "root_path": root_path,
         "stored_at": time.time(),
         "ttl": float(ttl) if ttl and ttl > 0 else 0.0,
+        "etag": etag,
+        "last_modified": last_modified,
         "html": html,
     }
     tmp_path: Path | None = None

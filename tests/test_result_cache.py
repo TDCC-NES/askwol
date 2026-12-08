@@ -113,7 +113,7 @@ def test_the_sample_uri_match_follows_the_sub_path(monkeypatch):
 
 def test_store_then_load_returns_the_report():
     result_cache.store(OWN_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
-    assert result_cache.load(OWN_URL, content_digest=DIGEST, root_path="") == "<p>report</p>"
+    assert result_cache.load(OWN_URL, content_digest=DIGEST, root_path="").html == "<p>report</p>"
 
 
 def test_a_document_that_changed_is_not_served_from_the_cache():
@@ -129,13 +129,13 @@ def test_the_oldest_entries_are_dropped_past_the_limit(monkeypatch):
         os.utime(result_cache._entry_path(url), (index, index))
     assert len(list(result_cache.cache_dir().glob("*.json"))) == 3
     assert result_cache.load("https://example.org/0.ttl", content_digest=DIGEST, root_path="") is None
-    assert result_cache.load("https://example.org/4.ttl", content_digest=DIGEST, root_path="") == "<p>4</p>"
+    assert result_cache.load("https://example.org/4.ttl", content_digest=DIGEST, root_path="").html == "<p>4</p>"
 
 
 def test_an_entry_is_kept_for_as_long_as_the_document_is_unchanged():
     result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
     _rewrite_entry(stored_at=time.time() - 365 * 24 * 3600)
-    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") == "<p>report</p>"
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="").html == "<p>report</p>"
 
 
 def test_an_entry_stored_with_a_ttl_is_validated_again_after_it():
@@ -165,7 +165,7 @@ def test_examples_expire_after_four_weeks_by_default():
 def test_an_entry_with_an_unreadable_ttl_does_not_expire():
     result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
     _rewrite_entry(ttl="soon", stored_at=time.time() - 365 * 24 * 3600)
-    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="") == "<p>report</p>"
+    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="").html == "<p>report</p>"
 
 
 def test_an_entry_from_another_version_is_ignored():
@@ -261,6 +261,55 @@ def test_unchanged_example_reuses_report_without_using_the_rate_limit(url_client
     assert validated == [EXAMPLE_URL]
     assert route.call_count == 2
     assert [count for _, count in web._rate_limit_buckets.values()] == [2]
+
+
+@respx.mock
+def test_an_unchanged_example_is_not_rechecked_within_the_cooldown(url_client):
+    client, validated, _ = url_client
+    route = respx.get(EXAMPLE_URL).mock(return_value=_serve())
+    visits = [client.get("/validate", params={"url": EXAMPLE_URL}) for _ in range(3)]
+
+    assert [visit.status_code for visit in visits] == [200, 200, 200]
+    assert "Cached report. Last checked" in visits[2].text
+    assert validated == [EXAMPLE_URL]
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_a_cooldown_of_zero_rechecks_the_example_on_every_visit(url_client, monkeypatch):
+    monkeypatch.setenv("ASKWOL_EXAMPLE_RECHECK", "0")
+    client, validated, _ = url_client
+    route = respx.get(EXAMPLE_URL).mock(return_value=_serve())
+    for _ in range(3):
+        client.get("/validate", params={"url": EXAMPLE_URL})
+
+    assert validated == [EXAMPLE_URL]
+    assert route.call_count == 3
+
+
+@respx.mock
+def test_a_recheck_sends_the_validators_and_accepts_not_modified(url_client, monkeypatch):
+    monkeypatch.setenv("ASKWOL_EXAMPLE_RECHECK", "0")
+    client, validated, _ = url_client
+    sent: list[str | None] = []
+
+    def _respond(request):
+        sent.append(request.headers.get("if-none-match"))
+        if request.headers.get("if-none-match") == '"v1"':
+            return httpx.Response(304)
+        return httpx.Response(
+            200, content=TURTLE, headers={"content-type": "text/turtle", "etag": '"v1"'},
+        )
+
+    respx.get(EXAMPLE_URL).mock(side_effect=_respond)
+    first = client.get("/validate", params={"url": EXAMPLE_URL})
+    second = client.get("/validate", params={"url": EXAMPLE_URL})
+
+    assert [first.status_code, second.status_code] == [200, 200]
+    assert sent == [None, '"v1"']
+    assert "Cached report. Last checked" in second.text
+    assert second.headers[result_cache.REPORT_CACHE_HEADER] == "fresh"
+    assert validated == [EXAMPLE_URL]
 
 
 @pytest.mark.parametrize(("limit", "expected_status", "validation_count"), [(2, 200, 2), (1, 429, 1)])
@@ -414,7 +463,7 @@ def test_the_sample_is_validated_from_disk_then_cached(sample_client, monkeypatc
     sample_digest = result_cache.digest(sample_ontology_path().read_bytes())
     assert result_cache.load(
         SAMPLE_CACHE_KEY, content_digest=sample_digest, root_path="",
-    ) == first.text
+    ).html == first.text
 
 
 def test_an_unsuccessful_sample_report_is_not_cached(sample_client):

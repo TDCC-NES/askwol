@@ -104,8 +104,16 @@ def store(uri: str, resolution: NamespaceCheck, graph: Graph | None = None) -> N
         return
     serialised: str | None = None
     if graph is not None:
-        serialised = graph.serialize(format="nt")
+        try:
+            serialised = graph.serialize(format="nt")
+        except Exception as exc:  # noqa: BLE001
+            _logger.warning("Could not cache resolution of %s: %s", uri, exc)
+            return
         if len(serialised.encode("utf-8")) > max_bytes():
+            try:
+                _entry_path(uri).unlink(missing_ok=True)
+            except OSError:
+                pass
             return
     entry = {
         "uri": uri,

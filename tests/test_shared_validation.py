@@ -75,7 +75,7 @@ async def test_requests_for_the_same_url_share_one_validation(shared):
     assert [r.status_code for r in responses] == [200] * 5
     assert len({r.text for r in responses}) == 1
     assert validated == [OWN_URL]
-    assert route.call_count == 5
+    assert route.call_count == 1
     assert len(_entries()) == 1
 
 
@@ -99,6 +99,25 @@ async def test_requests_for_an_expired_example_share_one_refresh(shared, monkeyp
 
     assert [r.status_code for r in responses] == [200] * 5
     assert "Earlier report" not in cached.text
+    assert validated == [url]
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_concurrent_rechecks_share_one_conditional_request(shared, monkeypatch):
+    monkeypatch.setenv("ASKWOL_EXAMPLE_RECHECK", "0")
+    client, validated, _ = shared
+    url = EXAMPLE_ONTOLOGIES[0].url
+    route = respx.get(url).mock(return_value=_serve())
+
+    async with client:
+        first = await client.get("/validate", params={"url": url})
+        responses = await asyncio.gather(*[client.get("/validate", params={"url": url}) for _ in range(5)])
+
+    assert first.status_code == 200
+    assert [r.status_code for r in responses] == [200] * 5
+    assert len({r.text for r in responses}) == 1
     assert validated == [url]
     assert route.call_count == 2
 

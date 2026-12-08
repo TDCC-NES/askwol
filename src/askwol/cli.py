@@ -147,24 +147,28 @@ def prefetch(namespaces: tuple[str, ...], timeout: float) -> None:
     results = asyncio.run(prefetch_namespaces(targets, timeout=timeout))
 
     kept = 0
+    failed = 0
     for check in results:
         if check.status == Status.OK and check.is_valid_rdf:
             if load_resolution(check.uri) is None:
-                outcome = "[yellow]not kept, over ASKWOL_RESOLUTION_MAX_BYTES[/yellow]"
+                outcome = "[yellow]not kept[/yellow]"
             else:
                 kept += 1
                 outcome = "[green]cached[/green]"
         elif check.status == Status.SKIP:
             outcome = "[yellow]skipped[/yellow]"
         elif check.status == Status.OK:
+            failed += 1
             outcome = "[yellow]no RDF[/yellow]"
         else:
+            failed += 1
             outcome = f"[red]{escape(check.error or 'failed')}[/red]"
         console.print(f"  {escape(check.uri)}  {outcome}")
     console.print(
         f"{len(results)} {'vocabulary' if len(results) == 1 else 'vocabularies'}, "
         f"{kept} cached in [bold]{escape(str(cache_dir()))}[/bold]"
     )
+    sys.exit(1 if failed else 0)
 
 
 BUSY_WAIT_SECONDS = 15.0

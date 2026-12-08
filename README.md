@@ -61,6 +61,9 @@ askwol check ontology.ttl --format json
 askwol check ontology.ttl --format markdown -o report.md
 askwol check ontology.ttl --skip-resolution
 askwol check ontology.data --input-format turtle --base-uri https://example.org/ontology
+askwol warm
+askwol prefetch
+askwol prefetch http://xmlns.com/foaf/0.1/ --timeout 20
 ```
 
 For a source install, use `.venv/bin/askwol` instead of `askwol`.
@@ -71,6 +74,8 @@ For a source install, use `.venv/bin/askwol` instead of `askwol`.
 - `--timeout 60` sets the HTTP timeout in seconds, including remote JSON-LD contexts (default: `30`).
 - `--skip-resolution` disables network access, including remote JSON-LD contexts; local checks and reasoning still run when parsing succeeds.
 - Exit code `0` means no errors; `1` means errors were found. Warnings and recommendations do not change the exit code.
+- `askwol warm` validates the example ontologies through a running service so their reports are cached, and exits `1` if an example could not be cached.
+- `askwol prefetch` caches the vocabularies reports resolve most often, or the namespaces named on the command line, and exits `1` if one could not be fetched.
 
 ## API
 
@@ -169,7 +174,21 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ASKWOL_RATE_LIMIT` | `20` | Validation requests per client IP per minute, per worker; `0` disables. |
-| `ASKWOL_CACHE_TTL` | 4 weeks for examples | Report cache lifetime in seconds. Each visit checks the online source. A source change or an expired report triggers validation. |
+| `ASKWOL_CACHE_TTL` | 4 weeks for examples | Report cache lifetime in seconds. A source change or an expired report triggers validation. |
+| `ASKWOL_EXAMPLE_RECHECK` | `60` | Seconds before an example source is checked again; `0` checks on every visit. |
+| `ASKWOL_CACHE` | `on` | Set to `off` to turn every cache off. |
+| `ASKWOL_CACHE_DIR` | `data/cache` | Report cache directory; Docker uses `/data/cache`. |
+| `ASKWOL_CACHE_RETRY_TTL` | `3600` | Seconds a report stays valid when a namespace or import could not be resolved. |
+| `ASKWOL_CACHE_MAX_ENTRIES` | `200` | Reports kept on disk; the least recently used are dropped first. |
+| `ASKWOL_CACHE_UPLOADS` | `off` | Set to `on` to cache reports for uploaded files. |
+| `ASKWOL_CACHE_UPLOAD_TTL` | `3600` | Seconds a report for an uploaded file stays valid. |
+| `ASKWOL_RESOLUTION_CACHE` | `on` | Set to `off` to turn off the vocabulary cache alone. |
+| `ASKWOL_RESOLUTION_CACHE_DIR` | `resolutions` under `ASKWOL_CACHE_DIR` | Vocabulary cache directory. |
+| `ASKWOL_RESOLUTION_TTL` | `86400` | Seconds a resolved vocabulary stays valid. |
+| `ASKWOL_RESOLUTION_RETRY_TTL` | `3600` | Seconds a failed resolution stays valid before it is tried again. |
+| `ASKWOL_RESOLUTION_MAX_ENTRIES` | `500` | Vocabularies kept on disk; the least recently used are dropped first. |
+| `ASKWOL_RESOLUTION_MAX_BYTES` | `4000000` | Largest vocabulary kept, serialised as N-Triples. |
+| `ASKWOL_PROBE_TIMEOUT` | `10` | Default timeout in seconds for each lookup `askwol prefetch` makes. |
 | `ASKWOL_VALIDATION_TIMEOUT` | `300` | Maximum seconds per web job. |
 | `ASKWOL_MAX_CONCURRENT_VALIDATIONS` | `2` | Concurrent web jobs per worker. |
 | `ASKWOL_MAX_TRIPLES` | `500000` | Maximum triples per ontology. |
