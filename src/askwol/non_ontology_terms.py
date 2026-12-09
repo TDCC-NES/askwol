@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from rdflib import Graph
 
-from askwol.iri_utils import local_name as _local_name, ontology_namespaces as _ontology_namespaces
+from askwol.iri_utils import local_name as _local_name, term_namespaces as _term_namespaces
 from askwol.models import NonOntologyTermIssue, NonOntologyTermsReport, Status
 from askwol.shacl_runner import run_shapes
 
@@ -26,7 +26,7 @@ _SHAPES_FILE = "non_ontology_terms.ttl"
 
 def check_non_ontology_terms(graph: Graph) -> NonOntologyTermsReport:
     """Flag own-namespace skos:Concept instances mixed into the schema."""
-    ontology_namespaces = _ontology_namespaces(graph)
+    ontology_namespaces = _term_namespaces(graph)
 
     if not ontology_namespaces:
         return NonOntologyTermsReport(

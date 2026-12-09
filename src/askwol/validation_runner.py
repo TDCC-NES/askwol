@@ -141,13 +141,14 @@ async def _acquire_validation_slot() -> None:
     _validation_queue.append(entry)
     _refresh_queue_positions()
     try:
-        await asyncio.wait_for(asyncio.shield(entry.future), timeout=wait_seconds)
-    except asyncio.TimeoutError:
-        _cancel_waiter(entry)
-        raise ValidationBusyError() from None
+        # A cancelled waiter may already have the slot and must pass it on.
+        done, _ = await asyncio.wait((entry.future,), timeout=wait_seconds)
     except asyncio.CancelledError:
         _cancel_waiter(entry)
         raise
+    if not done:
+        _cancel_waiter(entry)
+        raise ValidationBusyError()
 
 
 def _release_validation_slot() -> None:

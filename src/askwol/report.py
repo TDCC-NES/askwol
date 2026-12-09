@@ -209,18 +209,20 @@ class _MarkdownReport:
             self.w(f"| Ontology metadata present | {meta.passed_checks}/{meta.total_checks} |")
         docs = self.report.definition_docs
         if docs and docs.total_definitions:
-            self.w(f"| Definitions with a label | {docs.with_label}/{docs.total_definitions} |")
-            self.w(f"| Comment recommendation met | {docs.with_comment}/{docs.total_definitions} |")
+            self.w(f"| Terms with a label | {docs.with_label}/{docs.total_definitions} |")
+            self.w(f"| Terms with a comment | {docs.with_comment}/{docs.total_definitions} |")
             if docs.deprecated_count:
                 self.w(f"| Deprecated terms exempt from documentation checks | {docs.deprecated_count} |")
         it = self.report.internal_terms
         if it and it.status != Status.SKIP:
             self.w(f"| Internal terms defined | {it.defined}/{it.total_referenced} |")
             if it.undefined:
-                self.w(f"| **Internal terms referenced but not defined** | **{len(it.undefined)}** |")
+                label = ("Internal terms not defined in this document" if it.unchecked_imports
+                         else "Internal terms referenced but not defined")
+                self.w(f"| **{label}** | **{len(it.undefined)}** |")
         reasoner = self.report.reasoner
         if reasoner:
-            self.w(f"| Contradictions | {'detected' if reasoner.inconsistent_individuals else 'none detected'} |")
+            self.w(f"| Contradictions | {'detected' if reasoner.consistent is False else 'none detected'} |")
             if reasoner.unsatisfiable_classes:
                 self.w(f"| Unsatisfiable classes | {len(reasoner.unsatisfiable_classes)} |")
         if self.fail_terms:
@@ -248,7 +250,8 @@ class _MarkdownReport:
             self.w("## Imports")
             self.w("")
             self.w("Directly declared `owl:imports` targets must provide parseable RDF. "
-              "Nested imports are not followed, and imported axioms are not used by the other checks.")
+              "Nested imports are not followed, and imported axioms are not merged, but "
+              "a term defined in a direct import counts as defined.")
             self.w("")
             if imp.skipped:
                 self.w(f"> {len(imp.checks)} declared import(s), resolution skipped")
@@ -581,8 +584,11 @@ class _MarkdownReport:
               "defined (they never appear as the subject of a triple). Usually a typo "
               "or a forgotten declaration.")
             self.w("")
-            self.w(f"> {it.defined}/{it.total_referenced} referenced terms defined, {len(it.undefined)} undefined")
+            self.w(f"> {it.defined}/{it.total_referenced} referenced terms defined, {len(it.undefined)} {it.missing_word}")
             self.w("")
+            if it.unresolved_note():
+                self.w(it.unresolved_note())
+                self.w("")
             self.w("| Term | Full IRI |")
             self.w("|------|----------|")
             for issue in it.undefined:
@@ -690,9 +696,9 @@ class _MarkdownReport:
         if docs and docs.total_definitions:
             self.w("## Labels")
             self.w("")
-            self.w("Internal classes and properties only; deprecated terms are exempt.")
+            self.w("Internal classes and properties only. Deprecated terms are exempt.")
             self.w("")
-            self.w(f"> {docs.with_label}/{docs.total_definitions} have an rdfs:label")
+            self.w(f"> {docs.with_label}/{docs.total_definitions} have a label")
             if docs.deprecated_count:
                 self.w(f"> {docs.deprecated_count} deprecated term(s) exempt.")
             self.w("")
@@ -710,9 +716,9 @@ class _MarkdownReport:
 
             self.w("## Comments")
             self.w("")
-            self.w("Internal classes and properties only; deprecated terms are exempt. A comment on an inverse property also satisfies this recommendation.")
+            self.w("Internal classes and properties only. A comment on the inverse property also counts. Deprecated terms are exempt.")
             self.w("")
-            self.w(f"> {docs.with_comment}/{docs.total_definitions} meet the comment recommendation")
+            self.w(f"> {docs.with_comment}/{docs.total_definitions} have a comment")
             if docs.deprecated_count:
                 self.w(f"> {docs.deprecated_count} deprecated term(s) exempt.")
             self.w("")
@@ -932,7 +938,7 @@ def _overview_line(report: ValidationReport, anchor: str, view: ReportView) -> t
         if not docs.total_definitions:
             return False, "no internal definitions to document"
         present = docs.with_label if anchor == "labels" else docs.with_comment
-        detail = "have a label" if anchor == "labels" else "meet the comment recommendation"
+        detail = "have a label" if anchor == "labels" else "have a comment"
         return True, f"{present}/{docs.total_definitions} {detail}"
     if anchor == "language-tags":
         lt = report.lang_tags
@@ -945,10 +951,7 @@ def _overview_line(report: ValidationReport, anchor: str, view: ReportView) -> t
             return None
         if not view.summary.for_check("reasoner"):
             return True, "no contradictions detected"
-        return True, (
-            f"{len(reasoner.inconsistent_individuals)} inconsistent individual(s), "
-            f"{len(reasoner.unsatisfiable_classes)} unsatisfiable class(es)"
-        )
+        return True, reasoner.contradiction_summary()
     return None
 
 
@@ -1092,9 +1095,9 @@ class _ConsoleReport:
             for check in missing:
                 properties = []
                 if not check.has_label:
-                    properties.append("rdfs:label")
+                    properties.append("label")
                 if not check.has_comment:
-                    properties.append("rdfs:comment")
+                    properties.append("comment")
                 table.add_row(Text(check.display_name), Text(check.term), Text(", ".join(properties)))
             self.console.print(table)
             self.console.print()
@@ -1268,8 +1271,13 @@ class _ConsoleReport:
         it = self.report.internal_terms
         if it and it.status != Status.SKIP and it.undefined:
             self.console.print()
-            self.console.print(_flag(RULE_SEVERITY[Rule.INTERNAL_TERM_UNDEFINED], f"Internal term definitions  -  {len(it.undefined)} referenced but never defined"))
-            it_table = Table(title="Undefined internal terms", show_lines=True)
+            phrase = ("not defined in this document" if it.unchecked_imports
+                      else "referenced but never defined")
+            self.console.print(_flag(RULE_SEVERITY[Rule.INTERNAL_TERM_UNDEFINED], f"Internal term definitions  -  {len(it.undefined)} {phrase}"))
+            if it.unresolved_note():
+                self.console.print(Text(it.unresolved_note(), style="dim"))
+            title = "Unconfirmed internal terms" if it.unchecked_imports else "Undefined internal terms"
+            it_table = Table(title=title, show_lines=True)
             it_table.add_column("Term")
             it_table.add_column("Full IRI")
             for issue in it.undefined:
@@ -1406,8 +1414,7 @@ class _ConsoleReport:
             else:
                 self.console.print(_flag(
                     worst_severity(reasoner.findings()),
-                    f"Reasoner checks  -  {len(reasoner.inconsistent_individuals)} inconsistent individual(s), "
-                    f"{len(reasoner.unsatisfiable_classes)} unsatisfiable class(es)",
+                    f"Reasoner checks  -  {reasoner.contradiction_summary()}",
                 ))
             reasoner_table = Table(title="Reasoner checks", show_lines=True)
             self.console.print(Text(REASONER_SCOPE, style="dim"))

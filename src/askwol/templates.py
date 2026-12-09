@@ -20,6 +20,7 @@ from askwol.checks import (
     GUIDE_CHECK_NUMBERS,
     render_checks_api_description,
 )
+from askwol.example_ontologies import EXAMPLE_ONTOLOGIES, SAMPLE_LABEL, SAMPLE_URL_PATH
 
 __all__ = [
     "CHECKS",
@@ -209,13 +210,7 @@ UPLOAD_HTML = """<!DOCTYPE html>
       <input type="url" id="url-input" name="url" placeholder="https://example.org/ontology.ttl" required>
       <div class="examples" role="group" aria-labelledby="examples-label">
         <span id="examples-label">Examples</span>
-        <button type="button" class="example" data-url="http://xmlns.com/foaf/spec/index.rdf">FOAF</button>
-        <button type="button" class="example" data-url="https://www.w3.org/ns/prov.ttl">PROV-O</button>
-        <button type="button" class="example" data-url="https://www.w3.org/2006/time">Time</button>
-        <button type="button" class="example" data-url="https://raw.githubusercontent.com/opengeospatial/geosemantics-semantic-resources/refs/heads/main/resources/geosparql-swg/geosparql-1.1/ontologies/geo.ttl">GeoSPARQL</button>
-        <button type="button" class="example" data-url="https://www.w3.org/TR/owl-guide/wine.rdf">Wine</button>
-        <button type="button" class="example" data-url="https://cidoc-crm.org/rdfs/7.1.3/CIDOC_CRM_v7.1.3.rdfs">CIDOC CRM</button>
-        <button type="button" class="example" data-url="https://lod-4tu.tudelft.nl/ontologies/sample.ttl">sample ontology</button>
+        <!--EXAMPLES-->
       </div>
     </div>
 
@@ -273,7 +268,10 @@ UPLOAD_HTML = """<!DOCTYPE html>
     });
     document.querySelectorAll('.example[data-url]').forEach(function(btn) {
       btn.addEventListener('click', function() {
-        urlInput.value = btn.dataset.url;
+        var target = btn.dataset.url;
+        urlInput.value = /^[a-z][a-z0-9+.-]*:/i.test(target)
+          ? target
+          : new URL(target, location.href).href;
         urlInput.focus();
       });
     });
@@ -646,10 +644,9 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   explicitly. askwol reports an import that does not resolve as a
   <strong>warning</strong>.</div>
   <div class="tip">askwol checks direct imports only; nested imports are not
-  followed. Each target must provide parseable RDF. It
-  never merges their content into the checks that run on your ontology.
-  Every other check, including the reasoner, runs on your ontology document
-  alone.</div>
+  followed. Each target must provide parseable RDF. Imported content is not
+  merged into the other checks, including the reasoner, but a term defined in a
+  direct import counts as defined.</div>
 """,
     },
     {
@@ -936,7 +933,9 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   appears as the <strong>subject</strong> of at least one triple, and as
   <strong>referenced</strong> when it appears as a predicate or object. A term
   in your own namespace that is referenced but never defined is reported as
-  a <strong>warning</strong>.
+  a <strong>warning</strong>. A term defined in a direct import counts as
+  defined. When import resolution is skipped, a term an import might define is
+  reported as <strong>unconfirmed</strong>.
   Internal namespaces are inferred from ontology IRIs using hash/slash
   boundaries; a separate term namespace cannot reliably be inferred.
   External vocabulary terms are covered by the
@@ -1141,9 +1140,9 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   labelling.</div>
   <div class="tip">askwol uses <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes</a> to check that each
   <em>internally defined</em> class and property has an
-  <code>rdfs:label</code>. Reused external vocabulary terms, and terms you
-  have marked deprecated yourself, are ignored. A missing label is reported
-  as a <strong>recommendation</strong>.</div>
+  <code>rdfs:label</code> or <code>skos:prefLabel</code>. Reused external
+  vocabulary terms, and terms you have marked deprecated yourself, are
+  ignored. A missing label is reported as a <strong>recommendation</strong>.</div>
 """,
     },
     {
@@ -1168,9 +1167,11 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   helpful, how the term should (and should not) be used.</div>
   <div class="tip">askwol uses <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes</a> to check that each
   <em>internally defined</em> class and property has an
-  <code>rdfs:comment</code>. Reused external vocabulary terms, and terms you
-  have marked deprecated yourself, are ignored. A missing comment is reported
-  as a <strong>recommendation</strong>.</div>
+  <code>rdfs:comment</code>, or an equivalent definition in
+  <code>obo:IAO_0000115</code>, <code>skos:definition</code> or
+  <code>dcterms:description</code>. Reused external vocabulary terms, and
+  terms you have marked deprecated yourself, are ignored. A missing comment
+  is reported as a <strong>recommendation</strong>.</div>
   <div class="tip">An <strong>inverse property</strong>
   (<code>owl:inverseOf</code>) doesn&rsquo;t need its own comment when its
   partner already has one: the relationship is documented either way.</div>
@@ -1239,9 +1240,8 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   <a href="https://www.w3.org/TR/owl2-direct-semantics/" target="_blank" rel="noopener">OWL 2 Direct Semantics</a>
   formally defines when an ontology is consistent and when a class is
   satisfiable; a reasoner can derive consequences from your axioms and
-  detect contradictions you didn&rsquo;t intend. askwol displays a summary
-  and two types of logical finding in the
-  <strong>Reasoner checks</strong> section of the report:</p>
+  detect contradictions you didn&rsquo;t intend. askwol displays selected
+  logical findings in the <strong>Reasoner checks</strong> section of the report.</p>
   <ul>
     <li><strong>Logical findings</strong>: a summary of the selected
     contradiction and class-satisfiability checks. Passing these checks
@@ -1264,10 +1264,10 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   <p>Each inconsistent individual and each unsatisfiable class is reported
   as an <strong>error</strong>.</p>
   <div class="tip"><span class="tag practice">TDCC guideline</span> askwol
-  runs a lightweight
-  <a href="https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs_using_Rules" target="_blank" rel="noopener">OWL RL/RDF</a>
-  reasoner on the <strong>current ontology only</strong>; it does
-  <em>not</em> follow <code>owl:imports</code>. This is an implementation
+  uses <a href="https://github.com/gtfierro/reasonable" target="_blank" rel="noopener">Reasonable</a> for selected
+  <a href="https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs_using_Rules" target="_blank" rel="noopener">OWL 2 RL</a>
+  checks on the <strong>submitted ontology</strong>. It does <em>not</em>
+  follow <code>owl:imports</code>. This is an implementation
   tradeoff, not a spec requirement. The results cover selected class
   membership and named-class satisfiability patterns, not all logical
   contradictions. RDF-based rules can differ from OWL Direct Semantics for
@@ -1370,7 +1370,7 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   negotiation, or through an HTTP redirect.</p>
   <div class="tip">Keep the <strong>namespace IRI</strong> and the
   <strong>document URL</strong> consistent. In the
-  <a href="https://lod-4tu.tudelft.nl/ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>,
+  <a href="ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>,
   terms live under <code>https://lod-4tu.tudelft.nl/dataset#</code>, and
   dereferencing <code>https://lod-4tu.tudelft.nl/dataset</code> (no fragment)
   returns the ontology itself, directly or via redirect.</div>
@@ -1491,6 +1491,17 @@ def _render_checks_overview() -> str:
     return "\n".join(parts)
 
 
+def _render_examples() -> str:
+    """Example buttons under the URL field."""
+    examples = [*EXAMPLE_ONTOLOGIES, (SAMPLE_LABEL, SAMPLE_URL_PATH)]
+    return "\n".join(
+        f'        <button type="button" class="example" '
+        f'data-url="{escape(url, quote=True)}">{escape(label)}</button>'
+        for label, url in examples
+    )
+
+
+UPLOAD_HTML = UPLOAD_HTML.replace("<!--EXAMPLES-->", _render_examples())
 UPLOAD_HTML = UPLOAD_HTML.replace("<!--CHECKS_OVERVIEW-->", _render_checks_overview())
 UPLOAD_HTML = UPLOAD_HTML.replace("<!--ICONS-->", PAGE_ICON_LINKS)
 
@@ -1680,7 +1691,7 @@ GUIDE_HTML = f"""<!DOCTYPE html>
   </div>
 
   <div class="tip">Want a worked example? The
-  <a href="https://lod-4tu.tudelft.nl/ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>
+  <a href="ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>
   illustrates the publishing conventions below. Load it from the
   <a href="./">home page</a> (the <strong>sample ontology</strong> button) to view its report.</div>
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import struct
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -56,14 +57,19 @@ def test_social_card_image_is_wollie_at_a_usable_size(client, path):
 
 def test_favicon_is_embedded_on_every_kind_of_page(client, monkeypatch):
     monkeypatch.setenv("ASKWOL_STATS_TOKEN", "t")
+    landing = Path(__file__).resolve().parents[1] / "html" / "index.html"
+    icons = branding.FAVICON_LINK.splitlines()
+    assert 'sizes="32x32" media="(min-resolution: 1.5dppx)"' in icons[0]
+    assert 'sizes="16x16"' in icons[1] and "media=" not in icons[1]
     pages = {
+        "landing": landing.read_text(encoding="utf-8"),
         "home": client.get("/").text,
         "guide": client.get("/guide").text,
         "stats": client.get("/stats", params={"token": "t"}).text,
         "report": render_report(ValidationReport(file="x.ttl")),
     }
     for name, html in pages.items():
-        assert branding.FAVICON_LINK in html, name
+        assert re.findall(r'<link rel="icon"[^>]+>', html) == icons, name
 
 
 def test_stats_logo_is_prefixed_behind_a_sub_path(client, monkeypatch):

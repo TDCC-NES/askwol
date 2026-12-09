@@ -8,7 +8,11 @@ from rdflib import Graph
 from askwol.cache import OntologyCache
 from askwol.models import Status
 from askwol import network
-from askwol.resolver import resolve_all_namespaces, resolve_namespace
+from askwol.resolver import (
+    NOT_HTTP_IRI,
+    resolve_all_namespaces,
+    resolve_namespace,
+)
 
 SAMPLE_TURTLE = b"""
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -237,3 +241,46 @@ async def test_invalid_discovered_document_url_does_not_hide_later_valid_link(in
     assert result.status == Status.OK
     assert result.is_valid_rdf is True
     assert result.retrieved_url == "https://example.org/valid.ttl"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_namespace_that_is_not_an_http_iri_is_skipped_without_a_request():
+    cache = OntologyCache()
+    async with httpx.AsyncClient() as client:
+        result = await resolve_namespace("var", "urn:swrl:var#", client, cache)
+
+    assert result.status == Status.SKIP
+    assert result.error == NOT_HTTP_IRI
+    assert result.http_status is None
+    assert respx.calls.call_count == 0
+    assert cache.has("urn:swrl:var#")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_namespace_resolution_survives_a_redirect_to_a_non_http_url():
+    respx.get("http://example.org/redirecting#").mock(
+        return_value=httpx.Response(302, headers={"location": "urn:swrl:var#d"})
+    )
+
+    cache = OntologyCache()
+    async with httpx.AsyncClient() as client:
+        result = await resolve_namespace("ex", "http://example.org/redirecting#", client, cache)
+
+    assert result.status == Status.FAIL
+    assert "Invalid document URL" in result.error
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_cannot_be_built_is_reported_rather_than_raised():
+    class _Refusing(httpx.AsyncClient):
+        async def get(self, *_args, **_kwargs):
+            raise ValueError("unknown url type: '/swrl:var'")
+
+    cache = OntologyCache()
+    async with _Refusing() as client:
+        result = await resolve_namespace("ex", "http://example.org/odd#", client, cache)
+
+    assert result.status == Status.FAIL
+    assert "Invalid document URL" in result.error

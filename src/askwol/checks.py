@@ -21,7 +21,8 @@ class CheckDefinition(TypedDict):
 
 REASONER_SCOPE = (
     "Selected OWL RL/RDF checks for contradictory class memberships of named "
-    "individuals and unsatisfiable internal classes in the current document; imports excluded. "
+    "individuals, unsatisfiable internal classes, and contradictions of the owl:hasKey and "
+    "maximum cardinality restrictions declared in the document; imports excluded. "
     "Passing these checks does not establish consistency or OWL 2 DL conformance."
 )
 DATATYPE_SCOPE = (
@@ -57,7 +58,7 @@ CHECKS: list[CheckDefinition] = [
     {"report_anchor": "external-terms", "title": "External term definitions", "guide_anchor": "external-terms", "category": "reuse",
      "description": "checks whether external subject IRIs occur in the retrieved vocabulary RDF. Terms not found there and upstream deprecation are warnings. Predicate-only and object-only references are excluded."},
     {"report_anchor": "internal-terms", "title": "Internal term definitions", "guide_anchor": "internal-terms", "category": "structure",
-     "description": "flags terms in the ontology's own namespace that are referenced but never defined. Usually a typo or a forgotten declaration."},
+     "description": "flags terms in the ontology's own namespace that are referenced but never defined here or in a direct import. Usually a typo or a forgotten declaration."},
     {"report_anchor": "term-inventory", "title": "Term inventory & naming", "guide_anchor": "term-inventory", "category": "structure",
      "description": "categorises every internal term and checks capitalisation: classes start uppercase, properties lowercase. Coded identifiers are exempt."},
     {"report_anchor": "domains-ranges", "title": "Domains & ranges", "guide_anchor": "domains-ranges", "category": "structure",
@@ -67,9 +68,9 @@ CHECKS: list[CheckDefinition] = [
     {"report_anchor": "non-ontology-terms", "title": "Non-ontology terms", "guide_anchor": "non-ontology-terms", "category": "structure",
      "description": "lists internal `skos:Concept` instances with a TDCC recommendation to consider separate management of concept schemes. This is an organisation preference, not an OWL validity requirement."},
     {"report_anchor": "labels", "title": "Labels", "guide_anchor": "labels", "category": "docs",
-     "description": "a SHACL check for missing `rdfs:label` values on internal classes and properties. Deprecated terms are exempt."},
+     "description": "a SHACL check for missing labels (`rdfs:label` or `skos:prefLabel`) on internal classes and properties. Deprecated terms are exempt."},
     {"report_anchor": "comments", "title": "Comments", "guide_anchor": "comments", "category": "docs",
-     "description": "a SHACL check for missing `rdfs:comment` values on internal classes and properties. Comments on inverse properties count; deprecated terms are exempt."},
+     "description": "a SHACL check for missing `rdfs:comment` values, or an equivalent definition in `obo:IAO_0000115`, `skos:definition` or `dcterms:description`, on internal classes and properties. Comments on inverse properties count; deprecated terms are exempt."},
     {"report_anchor": "language-tags", "title": "Language tag consistency", "guide_anchor": "lang-tags", "category": "docs",
      "description": "labels and definitions (`rdfs:label`, `rdfs:comment`, `skos:prefLabel`, `skos:definition`, ...) on internally defined terms should use language tags consistently."},
     {"report_anchor": "reasoner", "title": "Reasoner checks", "guide_anchor": "reasoner", "category": "logic",

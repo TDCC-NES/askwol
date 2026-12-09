@@ -1,6 +1,6 @@
-"""Check that internal class and property definitions have labels and comments.
+"""Check that internal classes and properties have labels and comments.
 
-Label and comment presence (including the owl:inverseOf comment exemption) is
+Label and comment presence (including the owl:inverseOf exemption) is
 checked by running the ontology through pyshacl against
 shapes/definition_documentation.ttl; this module gathers the candidate terms
 (for the total/type-per-term summary) and folds the SHACL results in.
@@ -39,7 +39,7 @@ PROPERTY_TYPES = {
 
 
 def check_definition_documentation(graph: Graph) -> DefinitionDocumentationReport:
-    """Check internal class and property definitions for labels and comments."""
+    """Check internal classes and properties for labels and comments."""
 
     candidates: dict[URIRef, str] = {}
     for subject, rdf_type in graph.subject_objects(RDF.type):
@@ -104,7 +104,8 @@ def check_definition_documentation(graph: Graph) -> DefinitionDocumentationRepor
             missing.append("comment")
 
         if missing:
-            message = f"Missing rdfs:{' and rdfs:'.join(missing)}."
+            names = {"label": "a label", "comment": "a comment"}
+            message = "Missing " + " and ".join(names[item] for item in missing) + "."
             issues.append(
                 DefinitionDocumentationIssue(
                     term=uri,

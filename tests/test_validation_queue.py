@@ -13,8 +13,9 @@ import pytest
 import respx
 from httpx import ASGITransport
 
-from askwol import progress, usage, web
+from askwol import progress, result_cache, usage, web
 from askwol import validation_runner as runner
+from askwol.example_ontologies import EXAMPLE_ONTOLOGIES
 
 MINIMAL_TTL = (
     b"@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
@@ -378,7 +379,7 @@ async def test_url_validation_skips_download_when_queue_is_full(monkeypatch, tmp
         assert full_resp.status_code == 503
         assert fetch_calls == 0
 
-        # One queue spot open: first URL fetches, second concurrent URL is refused before fetching.
+        # One queue spot open: a download can start, and another URL is refused before fetching.
         (tmp_path / "filler.ttl.wait").write_text("")
         (tmp_path / "hold.ttl.go").write_text("")
         assert (await hold).status_code == 200
@@ -388,7 +389,7 @@ async def test_url_validation_skips_download_when_queue_is_full(monkeypatch, tmp
         await asyncio.wait_for(burst_started.wait(), timeout=5.0)
         assert runner._pending_downloads == 1
 
-        overflow = await client.get("/validate", params={"url": url})
+        overflow = await client.get("/validate", params={"url": "https://example.org/overflow.ttl"})
         assert overflow.status_code == 503
         assert fetch_calls == 1
 
@@ -407,6 +408,36 @@ async def test_url_validation_skips_download_when_queue_is_full(monkeypatch, tmp
     assert runner._pending_downloads == 0
     rejected_rows = [row for row in _job_rows() if row["outcome"] == "rejected"]
     assert len(rejected_rows) == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_cached_online_example_rechecks_even_when_queue_is_full(monkeypatch):
+    monkeypatch.setattr(runner, "MAX_CONCURRENT_VALIDATIONS", 1)
+    monkeypatch.setattr(runner, "MAX_QUEUED_VALIDATIONS", 0)
+    runner._validation_slots_in_use = 1
+    monkeypatch.setenv("ASKWOL_EXAMPLE_RECHECK", "0")
+
+    async def allow_test_host(_request):
+        return None
+
+    monkeypatch.setattr(web, "block_private_network_requests", allow_test_host)
+    url = EXAMPLE_ONTOLOGIES[0].url
+    result_cache.store(
+        url, "<h1>Example report</h1>", content_digest=result_cache.digest(MINIMAL_TTL),
+        root_path=web.ROOT_PATH, etag='"v1"', final_url=url, rdf_format="turtle",
+    )
+    route = respx.get(url).mock(return_value=httpx.Response(304))
+
+    async with _client() as client:
+        response = await client.get("/validate", params={"url": url})
+
+    assert response.status_code == 200
+    assert response.headers[result_cache.REPORT_CACHE_HEADER] == "fresh"
+    assert "Cached report. Last checked" in response.text
+    assert route.calls.last.request.headers["if-none-match"] == '"v1"'
+    assert runner._validation_slots_in_use == 1
+    assert not runner._validation_queue
 
 
 @pytest.mark.asyncio
@@ -524,8 +555,13 @@ async def test_url_downloads_while_busy_then_queues_and_validates(monkeypatch, t
         )
         await _wait_until(lambda: _started_names(log_file) == ["hold.ttl", url, "hold2.ttl"])
         monkeypatch.setattr(runner, "QUEUE_WAIT_SECONDS", 0.2)
-        timed_out = await client.get("/validate", params={"url": url})
+        uncached_url = "https://example.org/timeout.ttl"
+        timeout_route = respx.get(uncached_url).mock(
+            return_value=httpx.Response(200, content=MINIMAL_TTL, headers={"content-type": "text/turtle"})
+        )
+        timed_out = await client.get("/validate", params={"url": uncached_url})
         assert timed_out.status_code == 503
+        assert timeout_route.call_count == 1
         assert len(runner._validation_queue) == 0
         assert runner._pending_downloads == 0
 
@@ -545,7 +581,7 @@ def test_queued_progress_is_shared_across_worker_processes():
         assert progress.snapshot(ip, "a.ttl") == {
             "state": "queued",
             "position": 2,
-            "steps": 4,
+            "steps": len(progress.UPLOAD_FLOW),
             "label": "Queued (position 2): waiting for a free validation slot",
         }
         progress.report_queued(1)
@@ -556,7 +592,7 @@ def test_queued_progress_is_shared_across_worker_processes():
         assert progress.snapshot(ip, "a.ttl") == {
             "state": "running",
             "step": 1,
-            "steps": 4,
+            "steps": len(progress.UPLOAD_FLOW),
             "label": progress.LABELS["parsing"],
         }
 

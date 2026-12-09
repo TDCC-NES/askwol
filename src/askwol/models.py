@@ -297,9 +297,9 @@ class DefinitionDocumentationReport(BaseModel):
             if c.deprecated:
                 continue
             if not c.has_label:
-                found.append(Finding.of(Rule.LABEL_MISSING, c.term, f"{c.display_name} has no rdfs:label."))
+                found.append(Finding.of(Rule.LABEL_MISSING, c.term, f"{c.display_name} has no label."))
             if not c.has_comment:
-                found.append(Finding.of(Rule.COMMENT_MISSING, c.term, f"{c.display_name} has no rdfs:comment."))
+                found.append(Finding.of(Rule.COMMENT_MISSING, c.term, f"{c.display_name} has no comment."))
         return found
 
 
@@ -364,12 +364,38 @@ class InternalTermsReport(BaseModel):
 
     total_referenced: int = 0
     defined: int = 0
+    unresolved_imports: list[str] = Field(default_factory=list)
+    unchecked_imports: list[str] = Field(default_factory=list)
     undefined: list[InternalTermIssue] = Field(default_factory=list)
     referenced: list[InternalTermReference] = Field(default_factory=list)
     status: Status = Status.SKIP
     message: str | None = None
 
+    @property
+    def missing_word(self) -> str:
+        return "unconfirmed" if self.unchecked_imports else "undefined"
+
+    def unresolved_note(self) -> str:
+        if self.unchecked_imports:
+            count = len(self.unchecked_imports)
+            noun = "import was" if count == 1 else "imports were"
+            return f"{count} {noun} not checked, so a definition there could not be seen."
+        if self.unresolved_imports:
+            count = len(self.unresolved_imports)
+            imports = "import" if count == 1 else "imports"
+            return f"{count} {imports} did not resolve, so a definition there could not be seen."
+        return ""
+
     def findings(self) -> list[Finding]:
+        if self.unchecked_imports or self.unresolved_imports:
+            reason = "was not checked" if self.unchecked_imports else "did not resolve"
+            return [
+                Finding.of(
+                    Rule.INTERNAL_TERM_UNDEFINED, t.term,
+                    f"{t.display_name} is not defined in this document, and an import that could define it {reason}.",
+                )
+                for t in self.undefined
+            ]
         return [
             Finding.of(Rule.INTERNAL_TERM_UNDEFINED, t.term, f"{t.display_name} is referenced but never defined.")
             for t in self.undefined
@@ -640,6 +666,8 @@ class ReasonerReport(BaseModel):
         description="False when these checks detect a contradiction; null when consistency is not established.",
     )
     inconsistent_individuals: list[str] = Field(default_factory=list)
+    key_collisions: list[str] = Field(default_factory=list)
+    cardinality_contradictions: list[str] = Field(default_factory=list)
     unsatisfiable_classes: list[str] = Field(default_factory=list)
     checks: list[ReasonerCheck] = Field(default_factory=list)
 
@@ -648,9 +676,30 @@ class ReasonerReport(BaseModel):
             Finding.of(Rule.INCONSISTENT_INDIVIDUAL, iri, "Named individual has disjoint class memberships or belongs to owl:Nothing under OWL RL/RDF rules.")
             for iri in self.inconsistent_individuals
         ] + [
+            Finding.of(Rule.KEY_COLLISION, iri, "Named individual shares every owl:hasKey value with an individual declared owl:differentFrom.")
+            for iri in self.key_collisions
+        ] + [
+            Finding.of(Rule.CARDINALITY_CONTRADICTION, iri, "Named individual has more values for a property than its maximum cardinality restriction allows.")
+            for iri in self.cardinality_contradictions
+        ] + [
             Finding.of(Rule.UNSATISFIABLE_CLASS, iri, "Named class is unsatisfiable under the selected OWL RL/RDF checks.")
             for iri in self.unsatisfiable_classes
         ]
+
+    def contradiction_summary(self) -> str:
+        """One line naming what the reasoner checks found, for the terminal."""
+        kinds = (
+            (self.inconsistent_individuals, "inconsistent individual", "inconsistent individuals"),
+            (self.key_collisions, "key collision", "key collisions"),
+            (self.cardinality_contradictions, "cardinality contradiction", "cardinality contradictions"),
+            (self.unsatisfiable_classes, "unsatisfiable class", "unsatisfiable classes"),
+        )
+        found = [
+            f"{len(items)} {singular if len(items) == 1 else plural}"
+            for items, singular, plural in kinds
+            if items
+        ]
+        return ", ".join(found) if found else "no contradictions detected"
 
     def findings_for_check(self, key: str) -> list[Finding]:
         findings = self.findings()
@@ -658,6 +707,8 @@ class ReasonerReport(BaseModel):
             return findings
         rule = {
             "inconsistent_individuals": Rule.INCONSISTENT_INDIVIDUAL,
+            "key_collisions": Rule.KEY_COLLISION,
+            "cardinality_contradictions": Rule.CARDINALITY_CONTRADICTION,
             "unsatisfiable_classes": Rule.UNSATISFIABLE_CLASS,
         }[key]
         return [finding for finding in findings if finding.rule == rule]

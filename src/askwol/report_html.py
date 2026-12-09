@@ -382,7 +382,7 @@ class _HtmlReport:
             if not (docs and docs.total_definitions):
                 return [self._row('comments', 'Comments', 'no internal definitions to document', na=True)]
             return [self._row('comments', 'Comments',
-                         f'{docs.with_comment}/{docs.total_definitions} meet the comment recommendation')]
+                         f'{docs.with_comment}/{docs.total_definitions} have comments')]
         if report_anchor == 'imports':
             imp = self.report.imports
             if not imp:
@@ -598,7 +598,7 @@ class _HtmlReport:
             self.parts.append('<section class="section">')
             self.parts.append(self._section_heading('imports', 'Imports', i_label, na=imp.skipped))
             self.parts.append(_guide_link('imports'))
-            self.parts.append('<p class="subtitle">Directly declared <code>owl:imports</code> targets must provide parseable RDF. Nested imports are not followed, and imported axioms are not used by the other checks.</p>')
+            self.parts.append('<p class="subtitle">Directly declared <code>owl:imports</code> targets must provide parseable RDF. Nested imports are not followed, and imported axioms are not merged, but a term defined in a direct import counts as defined.</p>')
             if imp.skipped:
                 self.parts.append(self._subtitle(f'{len(imp.checks)} declared import(s), resolution skipped'))
             elif broken:
@@ -998,14 +998,18 @@ class _HtmlReport:
         it = self.report.internal_terms
         if it and it.status != Status.SKIP:
             self._open_cluster('internal-terms')
-            i_label = f'{len(it.undefined)} undefined' if it.undefined else 'all defined'
+            i_label = f'{len(it.undefined)} {it.missing_word}' if it.undefined else 'all defined'
             self.parts.append('<section class="section">')
             self.parts.append(self._section_heading('internal-terms', 'Internal term definitions', i_label))
             self.parts.append(_guide_link('internal-terms'))
             self.parts.append('<p class="subtitle">Every term you use from your own namespace must also be defined there: it has to appear as the subject of at least one triple, not only as a predicate or object. A term that is referenced but never defined is usually a typo or a forgotten declaration.</p>')
-            self.parts.append(self._subtitle(f'{it.defined}/{it.total_referenced} referenced terms defined &middot; {len(it.undefined)} undefined'))
+            self.parts.append(self._subtitle(f'{it.defined}/{it.total_referenced} referenced terms defined &middot; {len(it.undefined)} {it.missing_word}'))
+            if it.unresolved_note():
+                self.parts.append(f'<p>{escape(it.unresolved_note())}</p>')
             if it.undefined:
-                self.parts.append(f'<details><summary style="cursor:pointer;font-weight:600;">Referenced but never defined ({len(it.undefined)})</summary>')
+                summary = ('Not defined in this document' if it.unchecked_imports
+                           else 'Referenced but never defined')
+                self.parts.append(f'<details><summary style="cursor:pointer;font-weight:600;">{summary} ({len(it.undefined)})</summary>')
                 self.parts.append('<table><tr><th>Term</th></tr>')
                 for issue in it.undefined:
 
@@ -1019,7 +1023,7 @@ class _HtmlReport:
                 for ref in sorted(it.referenced, key=lambda x: (x.defined, x.display_name.lower())):
 
                     status_html = (_mark(None, '1.1em') + ' defined' if ref.defined
-                                   else _mark(RULE_SEVERITY[Rule.INTERNAL_TERM_UNDEFINED], '1.1em') + ' undefined')
+                                   else _mark(RULE_SEVERITY[Rule.INTERNAL_TERM_UNDEFINED], '1.1em') + f' {it.missing_word}')
                     self.parts.append(
                         f'<tr><td>{_external_link(ref.term, "<code>" + escape(ref.display_name) + "</code>", title=True)}</td>'
                         f'<td>{status_html}</td></tr>'
@@ -1187,9 +1191,12 @@ class _HtmlReport:
                 self.parts.append('<section class="section">')
                 self.parts.append(self._section_heading(anchor, title, label))
                 self.parts.append(_guide_link(anchor))
-                inverse_note = ' A comment on an inverse property also counts.' if anchor == 'comments' else ''
-                self.parts.append(f'<p class="subtitle">Every internally defined class and property should have a value for <code>{prop}</code>.{inverse_note} Reused external vocabulary terms, and terms you have marked deprecated, are ignored. Checked against <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes for term documentation</a>.</p>')
-                coverage = 'have labels' if anchor == 'labels' else 'meet the comment recommendation'
+                alternatives_note = (' <code>obo:IAO_0000115</code>, <code>skos:definition</code> and'
+                                     ' <code>dcterms:description</code> count too, as does a comment on an'
+                                     ' inverse property.') if anchor == 'comments' else (
+                                     ' <code>skos:prefLabel</code> counts too.')
+                self.parts.append(f'<p class="subtitle">Every internally defined class and property should have a value for <code>{prop}</code>.{alternatives_note} Reused external vocabulary terms, and terms you have marked deprecated, are ignored. Checked against <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes for term documentation</a>.</p>')
+                coverage = 'have labels' if anchor == 'labels' else 'have comments'
                 exempt = f' &middot; {docs.deprecated_count} deprecated term(s) exempt' if docs.deprecated_count else ''
                 self.parts.append(self._subtitle(f'{present_count}/{docs.total_definitions} {coverage} &middot; {len(missing)} missing{exempt}'))
                 self.parts.append(f'<details><summary style="cursor:pointer;font-weight:600;">Show {title.lower()} ({docs.total_definitions})</summary>')

@@ -7,7 +7,7 @@ from collections import defaultdict
 from rdflib import BNode, Graph, Literal, URIRef
 
 from askwol.deprecation import is_deprecated
-from askwol.iri_utils import is_external as _is_external, ontology_namespaces as _ontology_namespaces
+from askwol.iri_utils import is_external as _is_external, term_namespaces as _term_namespaces
 from askwol.models import LangTagIssue, LangTagPropertySummary, LangTagReport, Status
 
 # Annotation properties where language tags are expected
@@ -24,6 +24,7 @@ LABEL_PROPERTIES = {
     "http://www.w3.org/2004/02/skos/core#historyNote",
     "http://www.w3.org/2004/02/skos/core#editorialNote",
     "http://www.w3.org/2004/02/skos/core#changeNote",
+    "http://purl.obolibrary.org/obo/IAO_0000115",
     "http://purl.org/dc/terms/title",
     "http://purl.org/dc/terms/description",
     "http://purl.org/dc/elements/1.1/title",
@@ -67,7 +68,7 @@ def check_lang_tags(graph: Graph, ns_map: dict[str, str]) -> LangTagReport:
     bnode_subjects: set[str] = set()
     # memoize deprecation lookups; a deprecated term is exempt from this check
     deprecated_cache: dict[URIRef, bool] = {}
-    own_namespaces = _ontology_namespaces(graph)
+    own_namespaces = _term_namespaces(graph)
 
     for s, p, o in graph:
         if not isinstance(p, URIRef) or not isinstance(o, Literal):
