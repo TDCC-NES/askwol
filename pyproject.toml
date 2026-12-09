@@ -30,7 +30,7 @@ dependencies = [
     "rich>=13.0",
     "python-multipart>=0.0.9",
     "pyshacl==0.40.0",
-    "owlrl>=7.6.2,<8",
+    "reasonable==0.4.4",
     "defusedxml>=0.7.1",
 ]
 
@@ -52,6 +52,9 @@ Issues = "https://github.com/TDCC-NES/askwol/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/askwol"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"html/ontologies/sample.ttl" = "askwol/ontologies/sample.ttl"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -19,6 +19,7 @@ from askwol.network import (
     block_private_network_requests,
 )
 from askwol.rdf_io import parse_rdf_bytes
+from askwol.result_cache import env_positive_number
 from askwol.term_validator import KNOWN_TERMS
 
 
@@ -26,7 +27,9 @@ def _friendly_error(exc: httpx.HTTPError | httpx.InvalidURL) -> str:
     """Turn a raw httpx exception into a short, user-friendly message."""
     if isinstance(exc, SSRFBlockedError):
         return str(exc)
-    if any(isinstance(error, httpx.InvalidURL) for error in (exc, exc.__cause__, exc.__context__)):
+    if isinstance(exc, ValueError) or any(
+        isinstance(error, httpx.InvalidURL) for error in (exc, exc.__cause__, exc.__context__)
+    ):
         return "Invalid document URL  -  check the namespace or import URL and any server redirects"
     msg = str(exc)
     if "nodename nor servname" in msg or "Name or service not known" in msg:
@@ -85,6 +88,45 @@ RDF_ACCEPT = ", ".join(
 
 MAX_CONCURRENT = 10
 
+PROBE_TIMEOUT = env_positive_number("ASKWOL_PROBE_TIMEOUT", 10.0)
+
+COMMON_NAMESPACES: tuple[str, ...] = (
+    "http://www.w3.org/2004/02/skos/core#",
+    "http://www.w3.org/2000/01/rdf-schema#",
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "http://www.w3.org/2002/07/owl#",
+    "http://purl.org/dc/terms/",
+    "http://purl.org/dc/elements/1.1/",
+    "http://xmlns.com/foaf/0.1/",
+    "http://www.w3.org/ns/prov#",
+    "http://www.w3.org/ns/dcat#",
+    "http://www.w3.org/ns/shacl#",
+    "http://www.w3.org/ns/org#",
+    "http://www.w3.org/ns/sosa/",
+    "http://www.w3.org/ns/ssn/",
+    "http://www.w3.org/2006/time#",
+    "http://www.w3.org/2006/vcard/ns#",
+    "https://schema.org/",
+    "http://schema.org/",
+    "http://www.opengis.net/ont/geosparql#",
+    "http://purl.org/vocab/vann/",
+    "http://qudt.org/schema/qudt/",
+    "http://qudt.org/vocab/unit/",
+    "http://www.geneontology.org/formats/oboInOwl#",
+    "http://www.w3.org/2003/06/sw-vocab-status/ns#",
+    "http://purl.org/ontology/bibo/",
+    "http://www.w3.org/ns/adms#",
+)
+
+NOT_HTTP_IRI = "Not an http(s) IRI"
+NOT_HTTP_IMPORT = NOT_HTTP_IRI
+
+
+def is_http_iri(uri: str) -> bool:
+    """Whether this IRI can be dereferenced."""
+    return uri.lower().startswith(("http://", "https://"))
+
+
 # Patterns to find RDF links in HTML responses
 _LINK_RE = re.compile(
     r'<link[^>]+href=["\']([^"\']+)["\'][^>]*type=["\']'
@@ -122,6 +164,12 @@ async def resolve_namespace(
     cached = cache.get_resolution(uri, prefix)
     if cached is not None:
         return cached
+
+    if not is_http_iri(uri):
+        result = NamespaceCheck(prefix=prefix, uri=uri, status=Status.SKIP, error=NOT_HTTP_IRI)
+        cache.put(uri, graph=None, resolution=result)
+        return result
+
     timeout = client.timeout.read
 
     # If we have a known redirect URL, try it first
@@ -149,7 +197,7 @@ async def resolve_namespace(
                     )
                     cache.put(uri, graph=g, resolution=result)
                     return result
-        except (httpx.HTTPError, httpx.InvalidURL):
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             pass  # fall through to normal resolution
 
     try:
@@ -158,7 +206,7 @@ async def resolve_namespace(
             headers={"Accept": RDF_ACCEPT},
             follow_redirects=True,
         )
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         err = _friendly_error(exc)
         result = NamespaceCheck(prefix=prefix, uri=uri, status=Status.FAIL, error=err)
         cache.put(uri, graph=None, resolution=result)
@@ -202,7 +250,7 @@ async def resolve_namespace(
                             "document; other ontology tools may not follow these links."
                         )
                         break
-            except (httpx.HTTPError, httpx.InvalidURL):
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
                 continue
 
     result = NamespaceCheck(
@@ -271,6 +319,16 @@ def _extract_rdf_links(html: str, base_url: str) -> list[str]:
         add_link(match.group(1))
 
     return urls
+
+
+async def prefetch_namespaces(
+    uris: list[str],
+    *,
+    timeout: float = PROBE_TIMEOUT,
+) -> list[NamespaceCheck]:
+    """Resolve these namespaces into disk cache."""
+    cache = OntologyCache(persist=True)
+    return await resolve_all_namespaces({uri: uri for uri in uris}, cache, timeout=timeout)
 
 
 async def resolve_all_namespaces(

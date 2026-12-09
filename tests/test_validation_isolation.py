@@ -40,9 +40,13 @@ def _clean_isolation_state(monkeypatch):
     """Every test here manipulates module-level isolation state directly;
     reset it before and after so tests can't leak into each other."""
     runner._validation_slots_in_use = 0
+    runner._validation_queue.clear()
+    runner._pending_downloads = 0
     monkeypatch.setattr(web, "_rate_limit_buckets", {})
     yield
     runner._validation_slots_in_use = 0
+    runner._validation_queue.clear()
+    runner._pending_downloads = 0
 
 
 async def _post_file(client: httpx.AsyncClient, path: str, content: bytes = MINIMAL_TTL):
@@ -142,6 +146,7 @@ async def test_excess_concurrent_validations_return_503_immediately(monkeypatch)
     monkeypatch.setattr(runner, "WORKER_CMD", _SLEEP_FOREVER_CMD)
     monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 2.0)
     monkeypatch.setattr(runner, "MAX_CONCURRENT_VALIDATIONS", 1)
+    monkeypatch.setattr(runner, "MAX_QUEUED_VALIDATIONS", 0)
 
     async with httpx.AsyncClient(transport=ASGITransport(app=web.app), base_url="http://test") as client:
         first_task = asyncio.create_task(_post_file(client, "/validate"))

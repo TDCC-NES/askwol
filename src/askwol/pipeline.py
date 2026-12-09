@@ -255,7 +255,9 @@ async def run_full_validation(
         """Count one settled namespace, named by its prefix unless the parser created one."""
         nonlocal looked_up
         looked_up += 1
-        units(looked_up, len(active_ns), prefix if prefix and not prefix.startswith("_") else uri)
+        # Complete this step only after the external term checks below.
+        if looked_up < len(active_ns):
+            units(looked_up, len(active_ns), prefix if prefix and not prefix.startswith("_") else uri)
 
     if active_ns:
         units(0, len(active_ns), "")
@@ -273,6 +275,8 @@ async def run_full_validation(
         report.namespaces.append(
             NamespaceReport(prefix=prefix, uri=uri, resolution=ns_check, terms=term_checks)
         )
+    if active_ns:
+        units(len(active_ns), len(active_ns), "")
 
     phase("done")
     return report, mermaid
