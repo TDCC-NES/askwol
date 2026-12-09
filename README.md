@@ -191,6 +191,8 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | `ASKWOL_PROBE_TIMEOUT` | `10` | Default timeout in seconds for each lookup `askwol prefetch` makes. |
 | `ASKWOL_VALIDATION_TIMEOUT` | `300` | Maximum seconds per web job. |
 | `ASKWOL_MAX_CONCURRENT_VALIDATIONS` | `2` | Concurrent web jobs per worker. |
+| `ASKWOL_MAX_QUEUED_VALIDATIONS` | `2` | Waiting web jobs per worker; `0` disables queueing. |
+| `ASKWOL_QUEUE_WAIT` | `30` | Maximum seconds a queued web job waits for a slot. |
 | `ASKWOL_MAX_TRIPLES` | `500000` | Maximum triples per ontology. |
 | `ASKWOL_MAX_NAMESPACES` | `500` | Maximum declared prefixes per ontology. |
 | `ASKWOL_MAX_IMPORTS` | `200` | Maximum declared imports per ontology. |
@@ -198,7 +200,7 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | `ASKWOL_USAGE_DISABLED` | unset | Set to `1` to disable usage tracking. |
 | `ASKWOL_STATS_TOKEN` | unset | Enables access to usage statistics. |
 
-Web uploads, API JSON request bodies and ontology URL downloads (including Python URL retrieval) default to **25 MiB**. Set `ASKWOL_MAX_SOURCE_BYTES` to override the limit in bytes. Local CLI/Python files have no byte cap and share the ontology size caps above. Requests to private/internal network addresses are blocked. Web jobs run in isolated subprocesses: timeouts return `504`, and excess concurrent requests return `503`. Set the proxy timeout above the job timeout and enforce a proxy upload limit. The CLI runs without the web job timeout or concurrency limit.
+Web uploads, API JSON request bodies and ontology URL downloads (including Python URL retrieval) default to **25 MiB**. Set `ASKWOL_MAX_SOURCE_BYTES` to override the limit in bytes. Local CLI/Python files have no byte cap and share the ontology size caps above. Requests to private/internal network addresses are blocked. Web jobs run in isolated subprocesses: timeouts return `504`, and requests rejected when the queue is full or the wait times out return `503`. Set the proxy timeout above the job timeout and enforce a proxy upload limit. The CLI runs without the web job timeout or concurrency limit.
 
 A client disconnect cancels its job when the reverse proxy forwards the disconnect. Cancelled requests do not count as usage.
 

@@ -69,6 +69,7 @@ from askwol.validation_runner import (
     ValidationBusyError,
     ValidationExecutionError,
     ValidationTimeoutError,
+    admit_validation_download,
     run_isolated_validation,
 )
 from askwol.validation_runner import (
@@ -685,8 +686,17 @@ async def _validate_url(
         return _html_input_error(url, InputError("invalid_url", f"Invalid ontology URL: {exc}"), 400)
 
     fetch_key = f"{url}\n{cached.stored_at if cached is not None else ''}"
+
+    async def download() -> _Source:
+        if cached is not None:
+            return await _fetch_source(url, cached)
+        with admit_validation_download(kind="validate", source=url):
+            return await _fetch_source(url, None)
+
     try:
-        source = await _shared_once(_shared_fetches, fetch_key, lambda: _fetch_source(url, cached))
+        source = await _shared_once(_shared_fetches, fetch_key, download)
+    except ValidationBusyError:
+        return HTMLResponse(_apply_prefix(_owl_message_html(BUSY_MESSAGE)), status_code=503)
     except InputError as exc:
         return _html_input_error(url, exc, 415)
     except _SourceTooLarge:

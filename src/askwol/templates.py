@@ -306,6 +306,8 @@ UPLOAD_HTML = """<!DOCTYPE html>
         [60, 'Still working. This one is taking longer than usual. Wol will stop and tell you if it takes too long.']
       ];
 
+      const QUEUED_HINT = 'Wol is busy with other ontologies right now. Your check will start automatically as soon as a slot opens.';
+
       let busy = false;
       let startedAt = 0;
       let timer = null;
@@ -313,6 +315,7 @@ UPLOAD_HTML = """<!DOCTYPE html>
       let pollRun = 0;
       let source = '';
       let steps = null;  // latest step info from the server, or null if none yet
+      let queued = null; // latest queue info from the server
 
       function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 
@@ -325,7 +328,19 @@ UPLOAD_HTML = """<!DOCTYPE html>
 
       function tick() {
         elapsedEl.textContent = Math.floor((Date.now() - startedAt) / 1000) + ' s';
-        if (steps) setText(hintEl, expectation()); else setText(statusEl, expectation());
+        if (steps) setText(hintEl, expectation());
+        else if (!queued) setText(statusEl, expectation());
+      }
+
+      function renderQueued() {
+        barEl.classList.remove('progress--steps');
+        barEl.textContent = '';
+        ['aria-valuemin', 'aria-valuemax', 'aria-valuenow'].forEach(function(a) { barEl.removeAttribute(a); });
+        const text = queued.label || 'Queued: waiting for a free validation slot';
+        barEl.setAttribute('aria-valuetext', text);
+        setText(statusEl, text);
+        setText(hintEl, QUEUED_HINT);
+        tick();
       }
 
       // The server reports which pipeline step the job is in; show one
@@ -354,6 +369,7 @@ UPLOAD_HTML = """<!DOCTYPE html>
 
       function clearSteps() {
         steps = null;
+        queued = null;
         barEl.classList.remove('progress--steps');
         barEl.textContent = '';
         ['aria-valuemin', 'aria-valuemax', 'aria-valuenow', 'aria-valuetext'].forEach(function(a) { barEl.removeAttribute(a); });
@@ -369,10 +385,19 @@ UPLOAD_HTML = """<!DOCTYPE html>
           .then(function(r) { return r.ok ? r.json() : null; })
           .then(function(p) {
             if (!p || !busy || run !== pollRun) return;
-            if (p.state === 'running') steps = { step: p.step, total: p.steps, label: p.label, finishing: false };
-            else if (p.state === 'finishing') steps = { step: p.steps, total: p.steps, label: '', finishing: true };
-            else return;  // not started on the server yet: keep what is shown
-            renderSteps();
+            if (p.state === 'queued') {
+              steps = null;
+              queued = { position: p.position, label: p.label };
+              renderQueued();
+            } else if (p.state === 'running') {
+              queued = null;
+              steps = { step: p.step, total: p.steps, label: p.label, finishing: false };
+              renderSteps();
+            } else if (p.state === 'finishing') {
+              queued = null;
+              steps = { step: p.steps, total: p.steps, label: '', finishing: true };
+              renderSteps();
+            } else return;  // not started yet: keep what is shown
           })
           .catch(function() {})
           .then(function() {
