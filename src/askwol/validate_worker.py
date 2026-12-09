@@ -24,6 +24,11 @@ def _emit_phase(phase: str) -> None:
     sys.stderr.flush()
 
 
+def _emit_units(done: int, total: int, item: str = "") -> None:
+    sys.stderr.write(json.dumps({"units": [done, total], "item": item}) + "\n")
+    sys.stderr.flush()
+
+
 async def _run(args: argparse.Namespace) -> dict:
     report, mermaid = await run_full_validation(
         args.file,
@@ -32,6 +37,7 @@ async def _run(args: argparse.Namespace) -> dict:
         skip_resolution=args.skip_resolution,
         cache=OntologyCache(persist=True),
         phase=_emit_phase,
+        units=_emit_units,
     )
     return {"report": report.model_dump(mode="json"), "mermaid": mermaid}
 

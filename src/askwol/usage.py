@@ -86,11 +86,22 @@ def _init() -> None:
                     owner       TEXT NOT NULL,
                     steps       TEXT NOT NULL,
                     phase       TEXT,
+                    done        INTEGER NOT NULL DEFAULT 0,
+                    total       INTEGER NOT NULL DEFAULT 0,
+                    item        TEXT NOT NULL DEFAULT '',
                     updated_at  REAL NOT NULL,
                     finished_at REAL
                 );
                 """
             )
+            known = {row["name"] for row in conn.execute("PRAGMA table_info(progress_jobs)")}
+            for column, kind in (
+                ("done", "INTEGER NOT NULL DEFAULT 0"),
+                ("total", "INTEGER NOT NULL DEFAULT 0"),
+                ("item", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in known:
+                    conn.execute(f"ALTER TABLE progress_jobs ADD COLUMN {column} {kind}")
             row = conn.execute(
                 "SELECT value FROM meta WHERE key = 'ip_secret'"
             ).fetchone()
@@ -416,8 +427,9 @@ def progress_put(key: str, owner: str, steps: str, phase: str, now: float) -> No
     try:
         with closing(_connect()) as conn, conn:
             conn.execute(
-                "INSERT OR REPLACE INTO progress_jobs(key, owner, steps, phase, updated_at, finished_at) "
-                "VALUES (?, ?, ?, ?, ?, NULL)",
+                "INSERT OR REPLACE INTO progress_jobs"
+                "(key, owner, steps, phase, done, total, item, updated_at, finished_at) "
+                "VALUES (?, ?, ?, ?, 0, 0, '', ?, NULL)",
                 (key, owner, steps, phase, now),
             )
     except Exception:  # noqa: BLE001
@@ -428,8 +440,23 @@ def progress_set_phase(key: str, owner: str, phase: str, now: float) -> None:
     try:
         with closing(_connect()) as conn, conn:
             conn.execute(
-                "UPDATE progress_jobs SET phase = ?, updated_at = ? WHERE key = ? AND owner = ?",
+                "UPDATE progress_jobs SET phase = ?, done = 0, total = 0, item = '', "
+                "updated_at = ? WHERE key = ? AND owner = ?",
                 (phase, now, key, owner),
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def progress_set_units(
+    key: str, owner: str, done: int, total: int, item: str, now: float
+) -> None:
+    try:
+        with closing(_connect()) as conn, conn:
+            conn.execute(
+                "UPDATE progress_jobs SET done = ?, total = ?, item = ?, updated_at = ? "
+                "WHERE key = ? AND owner = ?",
+                (done, total, item, now, key, owner),
             )
     except Exception:  # noqa: BLE001
         pass
@@ -460,7 +487,9 @@ def progress_get(key: str) -> dict[str, Any] | None:
     try:
         with closing(_connect()) as conn, conn:
             row = conn.execute(
-                "SELECT steps, phase, finished_at FROM progress_jobs WHERE key = ?", (key,)
+                "SELECT steps, phase, done, total, item, finished_at "
+                "FROM progress_jobs WHERE key = ?",
+                (key,),
             ).fetchone()
     except Exception:  # noqa: BLE001
         return None

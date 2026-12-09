@@ -55,25 +55,31 @@ async def check_imports(
     graph: Graph,
     cache: OntologyCache,
     timeout: float = DEFAULT_TIMEOUT,
+    *,
+    on_resolved: Callable[[str, str], None] | None = None,
 ) -> ImportsReport:
     """Resolve every declared owl:imports target and report broken ones."""
-    return await check_import_targets(declared_imports(graph), cache, timeout=timeout)
+    return await check_import_targets(
+        declared_imports(graph), cache, timeout=timeout, on_resolved=on_resolved,
+    )
 
 
 async def check_import_targets(
     declared: list[str],
     cache: OntologyCache,
     timeout: float = DEFAULT_TIMEOUT,
-    on_resolved: Callable[[], None] | None = None,
+    on_resolved: Callable[[str, str], None] | None = None,
 ) -> ImportsReport:
     """Imports report for targets already read off graph."""
     if not declared:
         return ImportsReport(status=Status.OK, checks=[])
 
-    retrievable = [iri for iri in declared if is_http_iri(iri)]
-    if on_resolved is not None:
-        for _ in range(len(declared) - len(retrievable)):
-            on_resolved()
+    retrievable: list[str] = []
+    for iri in declared:
+        if is_http_iri(iri):
+            retrievable.append(iri)
+        elif on_resolved is not None:
+            on_resolved(iri, iri)
     resolutions: list[NamespaceCheck] = []
     if retrievable:
         resolutions = await resolve_all_namespaces(

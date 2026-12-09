@@ -338,16 +338,16 @@ async def resolve_all_namespaces(
     max_concurrent: int = MAX_CONCURRENT,
     *,
     use_known_terms: bool = True,
-    on_resolved: Callable[[], None] | None = None,
+    on_resolved: Callable[[str, str], None] | None = None,
 ) -> list[NamespaceCheck]:
-    """Resolve all namespace URIs concurrently."""
+    """Resolve all namespace URIs concurrently, naming each prefix and URI to `on_resolved` as it settles."""
     sem = asyncio.Semaphore(max_concurrent)
 
     async def _limited(prefix: str, uri: str, client: httpx.AsyncClient) -> NamespaceCheck:
         async with sem:
             resolved = await resolve_namespace(prefix, uri, client, cache)
         if on_resolved is not None:
-            on_resolved()
+            on_resolved(prefix, uri)
         return resolved
 
     results: list[NamespaceCheck] = []
@@ -361,7 +361,7 @@ async def resolve_all_namespaces(
                 is_valid_rdf=False,
             )
             if on_resolved is not None:
-                on_resolved()
+                on_resolved(prefix, uri)
         else:
             to_resolve.append((prefix, uri))
 

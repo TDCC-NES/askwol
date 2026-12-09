@@ -170,9 +170,11 @@ UPLOAD_HTML = """<!DOCTYPE html>
   .progress--steps > span { position: relative; flex: 1; overflow: hidden; background: #dfe8e2; border-radius: 999px; }
   .progress--steps > span.done { background: var(--accent); }
   .progress--steps > span.current::after { content: ""; position: absolute; top: 0; bottom: 0; left: -35%; width: 35%; background: var(--accent); border-radius: 999px; animation: progress-slide 1.4s ease-in-out infinite; }
+  .progress--steps > span.current.counted::after { left: 0; width: calc(var(--filled, 0) * 100%); animation: none; transition: width 0.4s ease-out; }
   /* After the step rules above so it wins at equal specificity. */
   @media (prefers-reduced-motion: reduce) {
     .progress--steps > span.current::after { left: 0; width: 100%; animation: progress-pulse 2s ease-in-out infinite; }
+    .progress--steps > span.current.counted::after { width: calc(var(--filled, 0) * 100%); animation: none; transition: none; }
   }
 
   .about { margin-top: 2.5em; padding-top: 1.5em; border-top: 1px solid var(--border); color: #4b5563; font-size: 0.95em; }
@@ -353,15 +355,28 @@ UPLOAD_HTML = """<!DOCTYPE html>
           for (let i = 0; i < steps.total; i++) barEl.appendChild(document.createElement('span'));
         }
         const done = steps.finishing ? steps.total : steps.step - 1;
+        const count = steps.units;
+        const hasCount = count !== null && count !== undefined && count.total > 0;
+        const counted = hasCount && count.done > 0;
+        const filled = counted ? Math.min(1, count.done / count.total) : 0;
         Array.prototype.forEach.call(barEl.children, function(seg, i) {
           seg.className = i < done ? 'done' : (i === done ? 'current' : '');
+          if (i === done && counted) {
+            seg.classList.add('counted');
+            seg.style.setProperty('--filled', String(filled));
+          } else {
+            seg.classList.remove('counted');
+            seg.style.removeProperty('--filled');
+          }
         });
-        const text = steps.finishing
+        let text = steps.finishing
           ? 'Almost done: preparing your report'
           : 'Step ' + steps.step + ' of ' + steps.total + ': ' + steps.label;
+        if (!steps.finishing && hasCount && count.done < count.total) text += ', ' + count.done + ' of ' + count.total;
+        if (!steps.finishing && count && count.item) text += ', ' + count.item;
         barEl.setAttribute('aria-valuemin', '0');
         barEl.setAttribute('aria-valuemax', String(steps.total));
-        barEl.setAttribute('aria-valuenow', String(done));
+        barEl.setAttribute('aria-valuenow', (done + filled).toFixed(2));
         barEl.setAttribute('aria-valuetext', text);
         setText(statusEl, text);
         tick();
@@ -391,7 +406,12 @@ UPLOAD_HTML = """<!DOCTYPE html>
               renderQueued();
             } else if (p.state === 'running') {
               queued = null;
-              steps = { step: p.step, total: p.steps, label: p.label, finishing: false };
+              steps = {
+                step: p.step, total: p.steps, label: p.label, finishing: false,
+                units: p.total > 0
+                  ? { done: p.done, total: p.total, item: p.item || '' }
+                  : null
+              };
               renderSteps();
             } else if (p.state === 'finishing') {
               queued = null;
