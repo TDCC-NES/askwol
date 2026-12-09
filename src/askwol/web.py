@@ -58,6 +58,7 @@ from askwol.validation_runner import (
     ValidationBusyError,
     ValidationExecutionError,
     ValidationTimeoutError,
+    admit_validation_download,
     run_isolated_validation,
 )
 from askwol.validation_runner import (
@@ -473,31 +474,34 @@ async def _validate_url(url: str) -> HTMLResponse:
     )
 
     try:
-        async with httpx.AsyncClient(
-            follow_redirects=True,
-            timeout=30,
-            event_hooks={"request": [block_private_network_requests]},
-        ) as client, client.stream("GET", url, headers={"Accept": accept_header}) as resp:
-            resp.raise_for_status()
+        with admit_validation_download(kind="validate", source=url):
+            async with httpx.AsyncClient(
+                follow_redirects=True,
+                timeout=30,
+                event_hooks={"request": [block_private_network_requests]},
+            ) as client, client.stream("GET", url, headers={"Accept": accept_header}) as resp:
+                resp.raise_for_status()
 
-            try:
-                rdf_format = select_rdf_format(str(resp.url), content_type=resp.headers.get("content-type"))
-            except InputError as exc:
-                return _html_input_error(url, exc, 415)
+                try:
+                    rdf_format = select_rdf_format(str(resp.url), content_type=resp.headers.get("content-type"))
+                except InputError as exc:
+                    return _html_input_error(url, exc, 415)
 
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in resp.aiter_bytes(1024 * 1024):
-                total += len(chunk)
-                if total > MAX_UPLOAD_SIZE:
-                    return HTMLResponse(
-                        f"<p>The URL response exceeds the "
-                        f"{MAX_UPLOAD_SIZE // (1024 * 1024)} MiB limit.</p>",
-                        status_code=413,
-                    )
-                chunks.append(chunk)
-            content = b"".join(chunks)
-            final_url = str(resp.url)
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.aiter_bytes(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_SIZE:
+                        return HTMLResponse(
+                            f"<p>The URL response exceeds the "
+                            f"{MAX_UPLOAD_SIZE // (1024 * 1024)} MiB limit.</p>",
+                            status_code=413,
+                        )
+                    chunks.append(chunk)
+                content = b"".join(chunks)
+                final_url = str(resp.url)
+    except ValidationBusyError:
+        return HTMLResponse(_apply_prefix(_owl_message_html(BUSY_MESSAGE)), status_code=503)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         return _html_input_error(url, exc)
 

@@ -136,9 +136,40 @@ def report(phase: str) -> None:
             usage.progress_set_phase(job.store_key, job.owner, phase, time.time())
 
 
+def report_queued(position: int, *, job: Job | None = None) -> None:
+    """Report a job's position in the validation queue."""
+    target = current.get() if job is None else job
+    if target is None or position < 1:
+        return
+    phase = f"queued:{position}"
+    if target.phase == phase:
+        return
+    target.phase = phase
+    if target.store_key:
+        usage.progress_set_phase(target.store_key, target.owner, phase, time.time())
+
+
+def _queued_position(phase: str | None) -> int | None:
+    if not phase or not phase.startswith("queued:"):
+        return None
+    try:
+        position = int(phase.split(":", 1)[1])
+    except ValueError:
+        return None
+    return position if position >= 1 else None
+
+
 def _describe(steps: tuple[str, ...], phase: str | None, finished: bool) -> dict[str, object]:
     if finished:
         return {"state": "finishing", "steps": len(steps)}
+    position = _queued_position(phase)
+    if position is not None:
+        return {
+            "state": "queued",
+            "position": position,
+            "steps": len(steps),
+            "label": f"Queued (position {position}): waiting for a free validation slot",
+        }
     step = steps.index(phase) + 1 if phase in steps else 1
     return {"state": "running", "step": step, "steps": len(steps), "label": LABELS.get(steps[step - 1], "")}
 
