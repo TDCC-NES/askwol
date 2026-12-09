@@ -382,7 +382,7 @@ class _HtmlReport:
             if not (docs and docs.total_definitions):
                 return [self._row('comments', 'Comments', 'no internal definitions to document', na=True)]
             return [self._row('comments', 'Comments',
-                         f'{docs.with_comment}/{docs.total_definitions} meet the comment recommendation')]
+                         f'{docs.with_comment}/{docs.total_definitions} have comments')]
         if report_anchor == 'imports':
             imp = self.report.imports
             if not imp:
@@ -1187,9 +1187,12 @@ class _HtmlReport:
                 self.parts.append('<section class="section">')
                 self.parts.append(self._section_heading(anchor, title, label))
                 self.parts.append(_guide_link(anchor))
-                inverse_note = ' A comment on an inverse property also counts.' if anchor == 'comments' else ''
-                self.parts.append(f'<p class="subtitle">Every internally defined class and property should have a value for <code>{prop}</code>.{inverse_note} Reused external vocabulary terms, and terms you have marked deprecated, are ignored. Checked against <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes for term documentation</a>.</p>')
-                coverage = 'have labels' if anchor == 'labels' else 'meet the comment recommendation'
+                alternatives_note = (' <code>obo:IAO_0000115</code>, <code>skos:definition</code> and'
+                                     ' <code>dcterms:description</code> count too, as does a comment on an'
+                                     ' inverse property.') if anchor == 'comments' else (
+                                     ' <code>skos:prefLabel</code> counts too.')
+                self.parts.append(f'<p class="subtitle">Every internally defined class and property should have a value for <code>{prop}</code>.{alternatives_note} Reused external vocabulary terms, and terms you have marked deprecated, are ignored. Checked against <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes for term documentation</a>.</p>')
+                coverage = 'have labels' if anchor == 'labels' else 'have comments'
                 exempt = f' &middot; {docs.deprecated_count} deprecated term(s) exempt' if docs.deprecated_count else ''
                 self.parts.append(self._subtitle(f'{present_count}/{docs.total_definitions} {coverage} &middot; {len(missing)} missing{exempt}'))
                 self.parts.append(f'<details><summary style="cursor:pointer;font-weight:600;">Show {title.lower()} ({docs.total_definitions})</summary>')

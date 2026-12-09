@@ -297,9 +297,9 @@ class DefinitionDocumentationReport(BaseModel):
             if c.deprecated:
                 continue
             if not c.has_label:
-                found.append(Finding.of(Rule.LABEL_MISSING, c.term, f"{c.display_name} has no rdfs:label."))
+                found.append(Finding.of(Rule.LABEL_MISSING, c.term, f"{c.display_name} has no label."))
             if not c.has_comment:
-                found.append(Finding.of(Rule.COMMENT_MISSING, c.term, f"{c.display_name} has no rdfs:comment."))
+                found.append(Finding.of(Rule.COMMENT_MISSING, c.term, f"{c.display_name} has no comment."))
         return found
 
 

@@ -209,8 +209,8 @@ class _MarkdownReport:
             self.w(f"| Ontology metadata present | {meta.passed_checks}/{meta.total_checks} |")
         docs = self.report.definition_docs
         if docs and docs.total_definitions:
-            self.w(f"| Definitions with a label | {docs.with_label}/{docs.total_definitions} |")
-            self.w(f"| Comment recommendation met | {docs.with_comment}/{docs.total_definitions} |")
+            self.w(f"| Terms with a label | {docs.with_label}/{docs.total_definitions} |")
+            self.w(f"| Terms with a comment | {docs.with_comment}/{docs.total_definitions} |")
             if docs.deprecated_count:
                 self.w(f"| Deprecated terms exempt from documentation checks | {docs.deprecated_count} |")
         it = self.report.internal_terms
@@ -690,9 +690,9 @@ class _MarkdownReport:
         if docs and docs.total_definitions:
             self.w("## Labels")
             self.w("")
-            self.w("Internal classes and properties only; deprecated terms are exempt.")
+            self.w("Internal classes and properties only. Deprecated terms are exempt.")
             self.w("")
-            self.w(f"> {docs.with_label}/{docs.total_definitions} have an rdfs:label")
+            self.w(f"> {docs.with_label}/{docs.total_definitions} have a label")
             if docs.deprecated_count:
                 self.w(f"> {docs.deprecated_count} deprecated term(s) exempt.")
             self.w("")
@@ -710,9 +710,9 @@ class _MarkdownReport:
 
             self.w("## Comments")
             self.w("")
-            self.w("Internal classes and properties only; deprecated terms are exempt. A comment on an inverse property also satisfies this recommendation.")
+            self.w("Internal classes and properties only. A comment on the inverse property also counts. Deprecated terms are exempt.")
             self.w("")
-            self.w(f"> {docs.with_comment}/{docs.total_definitions} meet the comment recommendation")
+            self.w(f"> {docs.with_comment}/{docs.total_definitions} have a comment")
             if docs.deprecated_count:
                 self.w(f"> {docs.deprecated_count} deprecated term(s) exempt.")
             self.w("")
@@ -932,7 +932,7 @@ def _overview_line(report: ValidationReport, anchor: str, view: ReportView) -> t
         if not docs.total_definitions:
             return False, "no internal definitions to document"
         present = docs.with_label if anchor == "labels" else docs.with_comment
-        detail = "have a label" if anchor == "labels" else "meet the comment recommendation"
+        detail = "have a label" if anchor == "labels" else "have a comment"
         return True, f"{present}/{docs.total_definitions} {detail}"
     if anchor == "language-tags":
         lt = report.lang_tags
@@ -1092,9 +1092,9 @@ class _ConsoleReport:
             for check in missing:
                 properties = []
                 if not check.has_label:
-                    properties.append("rdfs:label")
+                    properties.append("label")
                 if not check.has_comment:
-                    properties.append("rdfs:comment")
+                    properties.append("comment")
                 table.add_row(Text(check.display_name), Text(check.term), Text(", ".join(properties)))
             self.console.print(table)
             self.console.print()
