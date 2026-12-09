@@ -39,7 +39,7 @@ Reasoning covers selected OWL RL/RDF checks in the current document; imports are
 
 ## CLI
 
-Install with `pipx install askwol` (Python 3.10+), then run:
+Install with `pipx install askwol` (Python 3.12+), then run:
 
 ```bash
 askwol check ontology.ttl --format json
