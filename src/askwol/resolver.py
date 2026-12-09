@@ -282,6 +282,8 @@ def _try_parse_rdf(
             try:
                 parse_rdf_bytes(g, content, format=fmt, base_uri=base_uri, timeout=timeout)
                 return g, True
+            except MemoryError:
+                raise
             except Exception:
                 g = Graph()  # reset on failure
                 continue

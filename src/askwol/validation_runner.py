@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import sys
 import time
 import uuid
@@ -52,6 +53,12 @@ _pending_downloads = 0
 BUSY_MESSAGE = "Wol is busy validating other ontologies right now. Please try again in a few minutes."
 TIMEOUT_MESSAGE = "This ontology took too long to validate. Please try a smaller file, or try again later."
 ERROR_MESSAGE = "Something went wrong while validating this ontology. Please try again."
+MEMORY_MESSAGE = (
+    "This ontology needs more memory than currently available. "
+    "Please try a smaller file or split it into multiple parts."
+)
+
+OUT_OF_MEMORY_EXIT = 3
 
 
 class ValidationBusyError(Exception):
@@ -60,6 +67,10 @@ class ValidationBusyError(Exception):
 
 class ValidationTimeoutError(Exception):
     """Raised when a validation job exceeds VALIDATION_TIMEOUT."""
+
+
+class ValidationMemoryError(Exception):
+    """Raised when a job ran out of the memory it was allowed."""
 
 
 class ValidationExecutionError(Exception):
@@ -293,8 +304,17 @@ async def run_isolated_validation(
                 )
                 raise ValidationTimeoutError() from None
 
+            diagnostics = phase_task.result()
+            if proc.returncode in (OUT_OF_MEMORY_EXIT, -signal.SIGKILL) or (
+                proc.returncode == -signal.SIGABRT and "memory allocation" in diagnostics
+            ):
+                usage.job_finished(
+                    request_id, outcome="too_large", status="413",
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                )
+                raise ValidationMemoryError()
+
             if proc.returncode != 0:
-                diagnostics = phase_task.result()
                 detail = f":\n{diagnostics}" if diagnostics else ""
                 raise RuntimeError(f"Validation worker exited with status {proc.returncode}{detail}")
 
@@ -316,7 +336,7 @@ async def run_isolated_validation(
                 duration_ms=int((time.perf_counter() - started) * 1000),
             )
             raise
-        except ValidationTimeoutError:
+        except (ValidationTimeoutError, ValidationMemoryError):
             raise
         except Exception as exc:
             if proc is not None and proc.returncode is None:

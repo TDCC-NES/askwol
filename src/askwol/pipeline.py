@@ -193,6 +193,8 @@ async def run_full_validation(
         if timeout != DEFAULT_TIMEOUT:
             parse_options["timeout"] = timeout
         parsed = parse_ontology(source, base_uri=base_uri, allow_network=not skip_resolution, **parse_options)
+    except MemoryError:
+        raise
     except Exception as exc:  # noqa: BLE001 -- parser plugins expose several exception families.
         _input_failure(report, exc, source)
         return report, ""

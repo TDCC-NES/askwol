@@ -91,6 +91,8 @@ class _SafeContext(Context):
             if isinstance(source.get("@import"), str):
                 source = {**source, "@import": urljoin(source_url or self.base or "", source["@import"])}
             return super()._read_source(source, source_url, referenced_contexts)
+        except MemoryError:
+            raise
         except Exception as exc:
             # RDFLib merges imported and local definitions before processing
             # them. Without a known origin, do not blame the parent context.
@@ -171,6 +173,8 @@ def parse_rdf_bytes(
                 nt_parser.parse(stream)
         else:
             graph.parse(BytesIO(content), format=format, publicID=base_uri)
+    except MemoryError:
+        raise
     except Exception as exc:
         # A bare <html> can also start valid Turtle. Classify it only after
         # parsing fails. JSON-LD context errors must retain their own source.
