@@ -19,7 +19,8 @@ def _data_uri(filename: str, mime: str = "image/png") -> str:
 
 
 FAVICON_LINK = "\n".join([
-    f'<link rel="icon" type="image/png" sizes="32x32" href="{_data_uri("wollie-favicon-32.png")}">',
+    '<link rel="icon" type="image/png" sizes="32x32" media="(min-resolution: 1.5dppx)" '
+    f'href="{_data_uri("wollie-favicon-32.png")}">',
     f'<link rel="icon" type="image/png" sizes="16x16" href="{_data_uri("wollie-favicon-16.png")}">',
 ])
 
