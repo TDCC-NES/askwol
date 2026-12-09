@@ -54,6 +54,7 @@ MAX_NAMESPACES = int(os.environ.get("ASKWOL_MAX_NAMESPACES", "500"))
 MAX_IMPORTS = int(os.environ.get("ASKWOL_MAX_IMPORTS", "200"))
 
 PhaseCallback = Callable[[str], None]
+UnitsCallback = Callable[[int, int, str], None]
 
 
 class OntologyTooLargeError(Exception):
@@ -61,6 +62,10 @@ class OntologyTooLargeError(Exception):
 
 
 def _noop_phase(_phase: str) -> None:
+    pass
+
+
+def _noop_units(_done: int, _total: int, _item: str = "") -> None:
     pass
 
 
@@ -127,6 +132,7 @@ async def run_full_validation(
     timeout: float = DEFAULT_TIMEOUT,
     cache: OntologyCache | None = None,
     phase: PhaseCallback = _noop_phase,
+    units: UnitsCallback = _noop_units,
 ) -> tuple[ValidationReport, str]:
     """Parse and fully validate one ontology file.
 
@@ -186,25 +192,44 @@ async def run_full_validation(
         unchecked_imports = declared_imports(parsed.graph)
     else:
         phase("imports")
-        report.imports = await check_imports(parsed.graph, cache, timeout=timeout)
+        declared = declared_imports(parsed.graph)
+        resolved_imports = 0
+
+        def one_import(_prefix: str, uri: str) -> None:
+            """Count one settled import target."""
+            nonlocal resolved_imports
+            resolved_imports += 1
+            units(resolved_imports, len(declared), uri)
+
+        if declared:
+            units(0, len(declared), "")
+        report.imports = await check_imports(
+            parsed.graph, cache, timeout=timeout, on_resolved=one_import,
+        )
         imported_terms, broken_imports = _imported_definitions(parsed.graph, cache)
         unchecked_imports = []
 
     phase("checks")
-    with shape_result_cache():
-        report.lang_tags = check_lang_tags(parsed.graph, parsed.namespaces)
-        report.ontology_metadata = validate_ontology_metadata(parsed.graph)
-        report.license = check_license(parsed.graph)
-        report.definition_docs = check_definition_documentation(parsed.graph)
-        report.internal_terms = check_internal_terms(
+    checks: tuple[tuple[str, str, Callable[[], object]], ...] = (
+        ("lang_tags", "language tags", lambda: check_lang_tags(parsed.graph, parsed.namespaces)),
+        ("ontology_metadata", "ontology metadata", lambda: validate_ontology_metadata(parsed.graph)),
+        ("license", "open licence", lambda: check_license(parsed.graph)),
+        ("definition_docs", "labels and comments", lambda: check_definition_documentation(parsed.graph)),
+        ("internal_terms", "internal term definitions", lambda: check_internal_terms(
             parsed.graph, imported_terms, broken_imports, unchecked_imports,
-        )
-        report.term_inventory = check_term_inventory(parsed.graph)
-        report.domains_ranges = check_domains_ranges(parsed.graph)
-        report.datatypes = check_datatypes(parsed.graph)
-        report.iri_strategy = check_iri_strategy(parsed.graph)
-        report.iri_scheme = check_iri_scheme(parsed.graph, parsed.namespaces)
-        report.non_ontology_terms = check_non_ontology_terms(parsed.graph)
+        )),
+        ("term_inventory", "term inventory and naming", lambda: check_term_inventory(parsed.graph)),
+        ("domains_ranges", "domains and ranges", lambda: check_domains_ranges(parsed.graph)),
+        ("datatypes", "datatypes", lambda: check_datatypes(parsed.graph)),
+        ("iri_strategy", "IRI strategy", lambda: check_iri_strategy(parsed.graph)),
+        ("iri_scheme", "IRI scheme", lambda: check_iri_scheme(parsed.graph, parsed.namespaces)),
+        ("non_ontology_terms", "non-ontology terms", lambda: check_non_ontology_terms(parsed.graph)),
+    )
+    with shape_result_cache():
+        for done, (field, label, run_check) in enumerate(checks):
+            units(done, len(checks), label)
+            setattr(report, field, run_check())
+        units(len(checks), len(checks), "")
 
     phase("reasoner")
     report.reasoner = run_reasoner_checks(parsed.graph)
@@ -224,7 +249,19 @@ async def run_full_validation(
                  if parsed.terms_by_namespace.get(pfx)}
     own_ns = ontology_namespaces(parsed.graph)
 
-    ns_checks = await resolve_all_namespaces(active_ns, cache, timeout=timeout)
+    looked_up = 0
+
+    def one_namespace(prefix: str, uri: str) -> None:
+        """Count one settled namespace, named by its prefix unless the parser created one."""
+        nonlocal looked_up
+        looked_up += 1
+        units(looked_up, len(active_ns), prefix if prefix and not prefix.startswith("_") else uri)
+
+    if active_ns:
+        units(0, len(active_ns), "")
+    ns_checks = await resolve_all_namespaces(
+        active_ns, cache, timeout=timeout, on_resolved=one_namespace,
+    )
     ns_check_map = {c.uri: c for c in ns_checks}
 
     # Skip the ontology's own namespace: its terms are already covered by the

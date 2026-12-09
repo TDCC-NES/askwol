@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 
 import httpx
 from rdflib import Graph
@@ -279,13 +280,17 @@ async def resolve_all_namespaces(
     max_concurrent: int = MAX_CONCURRENT,
     *,
     use_known_terms: bool = True,
+    on_resolved: Callable[[str, str], None] | None = None,
 ) -> list[NamespaceCheck]:
-    """Resolve all namespace URIs concurrently."""
+    """Resolve all namespace URIs concurrently, naming each prefix and URI to `on_resolved` as it settles."""
     sem = asyncio.Semaphore(max_concurrent)
 
     async def _limited(prefix: str, uri: str, client: httpx.AsyncClient) -> NamespaceCheck:
         async with sem:
-            return await resolve_namespace(prefix, uri, client, cache)
+            resolved = await resolve_namespace(prefix, uri, client, cache)
+        if on_resolved is not None:
+            on_resolved(prefix, uri)
+        return resolved
 
     results: list[NamespaceCheck] = []
     to_resolve: list[tuple[str, str]] = []
@@ -297,6 +302,8 @@ async def resolve_all_namespaces(
                 prefix=prefix, uri=uri, status=Status.OK,
                 is_valid_rdf=False,
             )
+            if on_resolved is not None:
+                on_resolved(prefix, uri)
         else:
             to_resolve.append((prefix, uri))
 

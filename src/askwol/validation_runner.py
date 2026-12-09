@@ -84,10 +84,20 @@ async def _drain_phase_updates(request_id: str, stream: asyncio.StreamReader) ->
         except (json.JSONDecodeError, UnicodeDecodeError):
             diagnostics.append(raw_line.decode("utf-8", errors="replace").rstrip()[:1000])
             continue
-        phase = data.get("phase") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            continue
+        phase = data.get("phase")
         if isinstance(phase, str) and phase:
             usage.job_phase(request_id, phase)
             progress.report(phase)
+        counted = data.get("units")
+        if (
+            isinstance(counted, list)
+            and len(counted) == 2
+            and all(isinstance(n, int) and not isinstance(n, bool) for n in counted)
+        ):
+            item = data.get("item")
+            progress.report_units(counted[0], counted[1], item if isinstance(item, str) else "")
     return "\n".join(diagnostics)
 
 

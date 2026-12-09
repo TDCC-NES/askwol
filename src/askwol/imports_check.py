@@ -8,6 +8,8 @@ fetched over HTTP and parsed as RDF, exactly like the namespace check.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from rdflib import OWL, Graph, URIRef
 
 from askwol.cache import OntologyCache
@@ -44,6 +46,8 @@ async def check_imports(
     graph: Graph,
     cache: OntologyCache,
     timeout: float = DEFAULT_TIMEOUT,
+    *,
+    on_resolved: Callable[[str, str], None] | None = None,
 ) -> ImportsReport:
     """Resolve every declared owl:imports target and report broken ones."""
     declared = declared_imports(graph)
@@ -53,6 +57,7 @@ async def check_imports(
 
     resolutions = await resolve_all_namespaces(
         {iri: iri for iri in declared}, cache, timeout=timeout, use_known_terms=False,
+        on_resolved=on_resolved,
     )
     for resolution in resolutions:
         if resolution.status in (Status.OK, Status.WARN) and resolution.is_valid_rdf is not True:
