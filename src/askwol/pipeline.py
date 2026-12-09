@@ -8,6 +8,8 @@ web app) and directly by the CLI, so ``/validate``, ``/api/validate``, and
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -16,7 +18,7 @@ from rdflib import Literal, URIRef
 
 from askwol.cache import OntologyCache
 from askwol.definition_docs import check_definition_documentation
-from askwol.imports_check import check_imports, declared_imports, skipped_imports
+from askwol.imports_check import check_import_targets, declared_imports, skipped_imports
 from askwol.input_utils import InputError, input_diagnostic
 from askwol.internal_terms import check_internal_terms
 from askwol.iri_scheme import check_iri_scheme
@@ -27,6 +29,7 @@ from askwol.license_check import check_license
 from askwol.mermaid_diagram import build_mermaid
 from askwol.metadata_validator import validate_ontology_metadata
 from askwol.models import (
+    ImportsReport,
     InputDiagnostic,
     NamespaceCheck,
     NamespaceReport,
@@ -52,6 +55,10 @@ from askwol.term_validator import validate_terms
 MAX_TRIPLES = int(os.environ.get("ASKWOL_MAX_TRIPLES", "500000"))
 MAX_NAMESPACES = int(os.environ.get("ASKWOL_MAX_NAMESPACES", "500"))
 MAX_IMPORTS = int(os.environ.get("ASKWOL_MAX_IMPORTS", "200"))
+
+OVERLAP_FETCHES = os.environ.get("ASKWOL_OVERLAP_FETCHES", "on").strip().lower() not in {
+    "0", "off", "false", "no",
+}
 
 PhaseCallback = Callable[[str], None]
 UnitsCallback = Callable[[int, int, str], None]
@@ -103,6 +110,29 @@ def _check_size_limits(parsed) -> None:
 
 def _skip_check(prefix: str, uri: str) -> NamespaceCheck:
     return NamespaceCheck(prefix=prefix, uri=uri, status=Status.SKIP, error="Resolution skipped")
+
+
+def run_local_checks(parsed, report: ValidationReport, units: UnitsCallback = _noop_units) -> int:
+    """Run every check that reads only the parsed ontology."""
+    checks: tuple[tuple[str, str, Callable[[], object]], ...] = (
+        ("lang_tags", "language tags", lambda: check_lang_tags(parsed.graph, parsed.namespaces)),
+        ("ontology_metadata", "ontology metadata", lambda: validate_ontology_metadata(parsed.graph)),
+        ("license", "open licence", lambda: check_license(parsed.graph)),
+        ("definition_docs", "labels and comments", lambda: check_definition_documentation(parsed.graph)),
+        ("term_inventory", "term inventory and naming", lambda: check_term_inventory(parsed.graph)),
+        ("domains_ranges", "domains and ranges", lambda: check_domains_ranges(parsed.graph)),
+        ("datatypes", "datatypes", lambda: check_datatypes(parsed.graph)),
+        ("iri_strategy", "IRI strategy", lambda: check_iri_strategy(parsed.graph)),
+        ("iri_scheme", "IRI scheme", lambda: check_iri_scheme(parsed.graph, parsed.namespaces)),
+        ("non_ontology_terms", "non-ontology terms", lambda: check_non_ontology_terms(parsed.graph)),
+    )
+    # The internal term check also needs the import results.
+    total = len(checks) + 1
+    with shape_result_cache():
+        for done, (field, label, check) in enumerate(checks):
+            units(done, total, label)
+            setattr(report, field, check())
+    return len(checks)
 
 
 def _input_failure(report: ValidationReport, exc: Exception, source: str | Path) -> None:
@@ -186,55 +216,25 @@ async def run_full_validation(
         if pfx not in parsed.used_prefixes:
             report.unused_prefixes.append(UnusedPrefix(prefix=pfx, uri=uri))
 
+    declared = declared_imports(parsed.graph)
+
+    def finish_checks(
+        done: int, imported_terms: set[str], broken_imports: list[str], unchecked_imports: list[str],
+    ) -> None:
+        total = done + 1
+        units(done, total, "internal term definitions")
+        report.internal_terms = check_internal_terms(
+            parsed.graph, imported_terms, broken_imports, unchecked_imports,
+        )
+        units(total, total, "")
+
     if skip_resolution:
         report.imports = skipped_imports(parsed.graph)
-        imported_terms, broken_imports = set(), []
-        unchecked_imports = declared_imports(parsed.graph)
-    else:
-        phase("imports")
-        declared = declared_imports(parsed.graph)
-        resolved_imports = 0
-
-        def one_import(_prefix: str, uri: str) -> None:
-            """Count one settled import target."""
-            nonlocal resolved_imports
-            resolved_imports += 1
-            units(resolved_imports, len(declared), uri)
-
-        if declared:
-            units(0, len(declared), "")
-        report.imports = await check_imports(
-            parsed.graph, cache, timeout=timeout, on_resolved=one_import,
-        )
-        imported_terms, broken_imports = _imported_definitions(parsed.graph, cache)
-        unchecked_imports = []
-
-    phase("checks")
-    checks: tuple[tuple[str, str, Callable[[], object]], ...] = (
-        ("lang_tags", "language tags", lambda: check_lang_tags(parsed.graph, parsed.namespaces)),
-        ("ontology_metadata", "ontology metadata", lambda: validate_ontology_metadata(parsed.graph)),
-        ("license", "open licence", lambda: check_license(parsed.graph)),
-        ("definition_docs", "labels and comments", lambda: check_definition_documentation(parsed.graph)),
-        ("internal_terms", "internal term definitions", lambda: check_internal_terms(
-            parsed.graph, imported_terms, broken_imports, unchecked_imports,
-        )),
-        ("term_inventory", "term inventory and naming", lambda: check_term_inventory(parsed.graph)),
-        ("domains_ranges", "domains and ranges", lambda: check_domains_ranges(parsed.graph)),
-        ("datatypes", "datatypes", lambda: check_datatypes(parsed.graph)),
-        ("iri_strategy", "IRI strategy", lambda: check_iri_strategy(parsed.graph)),
-        ("iri_scheme", "IRI scheme", lambda: check_iri_scheme(parsed.graph, parsed.namespaces)),
-        ("non_ontology_terms", "non-ontology terms", lambda: check_non_ontology_terms(parsed.graph)),
-    )
-    with shape_result_cache():
-        for done, (field, label, run_check) in enumerate(checks):
-            units(done, len(checks), label)
-            setattr(report, field, run_check())
-        units(len(checks), len(checks), "")
-
-    phase("reasoner")
-    report.reasoner = run_reasoner_checks(parsed.graph)
-
-    if skip_resolution:
+        phase("checks")
+        local_done = run_local_checks(parsed, report, units)
+        finish_checks(local_done, set(), [], declared)
+        phase("reasoner")
+        report.reasoner = run_reasoner_checks(parsed.graph)
         for prefix, uri in parsed.namespaces.items():
             report.namespaces.append(
                 NamespaceReport(prefix=prefix, uri=uri, resolution=_skip_check(prefix, uri))
@@ -242,28 +242,112 @@ async def run_full_validation(
         phase("done")
         return report, mermaid
 
-    phase("namespaces")
-
-    # Only resolve and report namespaces that have subject-position terms
+    # Only resolve and report namespaces that have subject-position terms.
     active_ns = {pfx: uri for pfx, uri in parsed.namespaces.items()
                  if parsed.terms_by_namespace.get(pfx)}
-    own_ns = ontology_namespaces(parsed.graph)
+    resolved_imports = 0
+
+    def one_import(_prefix: str, uri: str) -> None:
+        nonlocal resolved_imports
+        resolved_imports += 1
+        units(resolved_imports, len(declared), uri)
 
     looked_up = 0
+    last_namespace = ""
+    showing_namespaces = False
 
     def one_namespace(prefix: str, uri: str) -> None:
-        """Count one settled namespace, named by its prefix unless the parser created one."""
-        nonlocal looked_up
+        nonlocal looked_up, last_namespace
         looked_up += 1
-        # Complete this step only after the external term checks below.
-        if looked_up < len(active_ns):
-            units(looked_up, len(active_ns), prefix if prefix and not prefix.startswith("_") else uri)
+        last_namespace = prefix if prefix and not prefix.startswith("_") else uri
+        # The namespace step also includes the external term checks below.
+        if showing_namespaces and looked_up < len(active_ns):
+            units(looked_up, len(active_ns), last_namespace)
 
-    if active_ns:
-        units(0, len(active_ns), "")
-    ns_checks = await resolve_all_namespaces(
-        active_ns, cache, timeout=timeout, on_resolved=one_namespace,
-    )
+    phase("imports")
+    if declared:
+        units(0, len(declared), "")
+
+    fetching_imports = None
+    fetching_namespaces = None
+    showing_checks = False
+    try:
+        if OVERLAP_FETCHES:
+            imported = set(declared)
+            shared_ns = {pfx: uri for pfx, uri in active_ns.items() if uri in imported}
+            separate_ns = {pfx: uri for pfx, uri in active_ns.items() if pfx not in shared_ns}
+            last_check: tuple[int, int, str] | None = None
+
+            def report_local_units(done: int, total: int, item: str) -> None:
+                nonlocal last_check
+                last_check = (done, total, item)
+                if showing_checks:
+                    units(done, total, item)
+
+            loop = asyncio.get_running_loop()
+
+            def report_from_thread(done: int, total: int, item: str) -> None:
+                loop.call_soon_threadsafe(report_local_units, done, total, item)
+
+            async def fetch_imports() -> ImportsReport:
+                nonlocal showing_checks
+                result = await check_import_targets(
+                    declared, cache, timeout=timeout, on_resolved=one_import,
+                )
+                phase("checks")
+                showing_checks = True
+                if last_check is not None:
+                    units(*last_check)
+                return result
+
+            fetching_imports = asyncio.create_task(fetch_imports())
+            fetching_namespaces = asyncio.create_task(
+                resolve_all_namespaces(
+                    separate_ns, cache, timeout=timeout, on_resolved=one_namespace,
+                )
+            )
+            local_done = await asyncio.to_thread(run_local_checks, parsed, report, report_from_thread)
+            report.imports = await fetching_imports
+        else:
+            report.imports = await check_import_targets(
+                declared, cache, timeout=timeout, on_resolved=one_import,
+            )
+            phase("checks")
+            local_done = run_local_checks(parsed, report, units)
+
+        imported_terms, broken_imports = _imported_definitions(parsed.graph, cache)
+        finish_checks(local_done, imported_terms, broken_imports, [])
+        phase("reasoner")
+        if fetching_namespaces is not None:
+            report.reasoner = await asyncio.to_thread(run_reasoner_checks, parsed.graph)
+        else:
+            report.reasoner = run_reasoner_checks(parsed.graph)
+
+        phase("namespaces")
+        showing_namespaces = True
+        if active_ns:
+            done = min(looked_up, len(active_ns) - 1)
+            units(done, len(active_ns), last_namespace if done == looked_up else "")
+        if fetching_namespaces is None:
+            ns_checks = await resolve_all_namespaces(
+                active_ns, cache, timeout=timeout, on_resolved=one_namespace,
+            )
+        else:
+            ns_checks = await fetching_namespaces
+            if shared_ns:
+                ns_checks += await resolve_all_namespaces(
+                    shared_ns, cache, timeout=timeout, on_resolved=one_namespace,
+                )
+    except BaseException:
+        showing_checks = False
+        if fetching_imports is not None and fetching_namespaces is not None:
+            fetching_imports.cancel()
+            fetching_namespaces.cancel()
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(fetching_imports, fetching_namespaces, return_exceptions=True)
+        raise
+
+    own_ns = ontology_namespaces(parsed.graph)
     ns_check_map = {c.uri: c for c in ns_checks}
 
     # Skip the ontology's own namespace: its terms are already covered by the
