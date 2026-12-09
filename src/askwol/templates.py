@@ -1116,9 +1116,9 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   labelling.</div>
   <div class="tip">askwol uses <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes</a> to check that each
   <em>internally defined</em> class and property has an
-  <code>rdfs:label</code>. Reused external vocabulary terms, and terms you
-  have marked deprecated yourself, are ignored. A missing label is reported
-  as a <strong>recommendation</strong>.</div>
+  <code>rdfs:label</code> or <code>skos:prefLabel</code>. Reused external
+  vocabulary terms, and terms you have marked deprecated yourself, are
+  ignored. A missing label is reported as a <strong>recommendation</strong>.</div>
 """,
     },
     {
@@ -1143,9 +1143,11 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   helpful, how the term should (and should not) be used.</div>
   <div class="tip">askwol uses <a href="https://raw.githubusercontent.com/TDCC-NES/askwol/refs/heads/main/src/askwol/shapes/definition_documentation.ttl" target="_blank" rel="noopener">SHACL shapes</a> to check that each
   <em>internally defined</em> class and property has an
-  <code>rdfs:comment</code>. Reused external vocabulary terms, and terms you
-  have marked deprecated yourself, are ignored. A missing comment is reported
-  as a <strong>recommendation</strong>.</div>
+  <code>rdfs:comment</code>, or an equivalent definition in
+  <code>obo:IAO_0000115</code>, <code>skos:definition</code> or
+  <code>dcterms:description</code>. Reused external vocabulary terms, and
+  terms you have marked deprecated yourself, are ignored. A missing comment
+  is reported as a <strong>recommendation</strong>.</div>
   <div class="tip">An <strong>inverse property</strong>
   (<code>owl:inverseOf</code>) doesn&rsquo;t need its own comment when its
   partner already has one: the relationship is documented either way.</div>

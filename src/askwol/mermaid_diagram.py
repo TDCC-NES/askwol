@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from rdflib import RDF, RDFS, OWL, Graph, Literal, URIRef
+from rdflib import RDF, RDFS, OWL, SKOS, Graph, Literal, URIRef
 
 
 def _shorten(uri: str, namespaces: dict[str, str]) -> str:
@@ -50,22 +50,25 @@ def _quotable(text: str) -> str:
 
 
 def _best_label(graph: Graph, uri: str) -> str | None:
-    """Term's rdfs:label, preferring English, then an untagged one."""
-    plain: str | None = None
-    other: str | None = None
-    for value in graph.objects(URIRef(uri), RDFS.label):
-        if not isinstance(value, Literal):
-            continue
-        text = " ".join(str(value).split())
-        if not text:
-            continue
-        if (value.language or "").lower().startswith("en"):
-            return text
-        if not value.language:
-            plain = plain or text
-        else:
-            other = other or text
-    return plain or other
+    """Term's label, then English, then an untagged one."""
+    for predicate in (RDFS.label, SKOS.prefLabel):
+        plain: str | None = None
+        other: str | None = None
+        for value in graph.objects(URIRef(uri), predicate):
+            if not isinstance(value, Literal):
+                continue
+            text = " ".join(str(value).split())
+            if not text:
+                continue
+            if (value.language or "").lower().startswith("en"):
+                return text
+            if not value.language:
+                plain = plain or text
+            else:
+                other = other or text
+        if plain or other:
+            return plain or other
+    return None
 
 
 def _term_text(graph: Graph, uri: str, namespaces: dict[str, str]) -> str:

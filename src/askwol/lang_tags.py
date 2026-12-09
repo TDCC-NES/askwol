@@ -24,6 +24,7 @@ LABEL_PROPERTIES = {
     "http://www.w3.org/2004/02/skos/core#historyNote",
     "http://www.w3.org/2004/02/skos/core#editorialNote",
     "http://www.w3.org/2004/02/skos/core#changeNote",
+    "http://purl.obolibrary.org/obo/IAO_0000115",
     "http://purl.org/dc/terms/title",
     "http://purl.org/dc/terms/description",
     "http://purl.org/dc/elements/1.1/title",

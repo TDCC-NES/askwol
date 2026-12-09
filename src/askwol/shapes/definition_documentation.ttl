@@ -2,6 +2,9 @@
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix obo: <http://purl.obolibrary.org/obo/> .
 
 <https://w3id.org/askwol/shapes/DefinitionDocumentationShape>
     a sh:NodeShape ;
@@ -64,26 +67,31 @@
 
     sh:property [
         sh:name "Label" ;
-        sh:path rdfs:label ;
+        sh:path [ sh:alternativePath ( rdfs:label skos:prefLabel ) ] ;
         sh:minCount 1 ;
         sh:severity sh:Info ;
-        sh:message "Add an rdfs:label to each internally defined class and property." ;
+        sh:message "Add a label (rdfs:label or skos:prefLabel) to each internally defined class and property." ;
     ] ;
 
     sh:sparql [
         a sh:SPARQLConstraint ;
         sh:name "Comment" ;
         sh:severity sh:Info ;
-        sh:message "Add an rdfs:comment to each internally defined class and property, unless its owl:inverseOf partner already has one." ;
+        sh:message "Add an rdfs:comment to each internally defined class and property, unless its owl:inverseOf partner already has one. obo:IAO_0000115, skos:definition and dcterms:description are accepted as alternatives to rdfs:comment." ;
         sh:select """
             PREFIX owl: <http://www.w3.org/2002/07/owl#>
             PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            PREFIX dcterms: <http://purl.org/dc/terms/>
+            PREFIX obo: <http://purl.obolibrary.org/obo/>
 
             SELECT $this WHERE {
-                FILTER NOT EXISTS { $this rdfs:comment ?comment }
+                FILTER NOT EXISTS {
+                    $this (rdfs:comment|obo:IAO_0000115|skos:definition|dcterms:description) ?definition .
+                }
                 FILTER NOT EXISTS {
                     { $this owl:inverseOf ?inverse } UNION { ?inverse owl:inverseOf $this }
-                    ?inverse rdfs:comment ?inverseComment .
+                    ?inverse (rdfs:comment|obo:IAO_0000115|skos:definition|dcterms:description) ?inverseDefinition .
                 }
             }
         """ ;
