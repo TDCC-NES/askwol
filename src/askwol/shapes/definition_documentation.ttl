@@ -68,7 +68,11 @@
     sh:property [
         sh:name "Label" ;
         sh:path [ sh:alternativePath ( rdfs:label skos:prefLabel ) ] ;
-        sh:minCount 1 ;
+        sh:qualifiedValueShape [
+            sh:nodeKind sh:Literal ;
+            sh:pattern "\\S" ;
+        ] ;
+        sh:qualifiedMinCount 1 ;
         sh:severity sh:Info ;
         sh:message "Add a label (rdfs:label or skos:prefLabel) to each internally defined class and property." ;
     ] ;
@@ -88,10 +92,12 @@
             SELECT $this WHERE {
                 FILTER NOT EXISTS {
                     $this (rdfs:comment|obo:IAO_0000115|skos:definition|dcterms:description) ?definition .
+                    FILTER(isLiteral(?definition) && REGEX(STR(?definition), "\\\\S"))
                 }
                 FILTER NOT EXISTS {
                     { $this owl:inverseOf ?inverse } UNION { ?inverse owl:inverseOf $this }
                     ?inverse (rdfs:comment|obo:IAO_0000115|skos:definition|dcterms:description) ?inverseDefinition .
+                    FILTER(isLiteral(?inverseDefinition) && REGEX(STR(?inverseDefinition), "\\\\S"))
                 }
             }
         """ ;

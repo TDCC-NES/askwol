@@ -179,16 +179,44 @@ def test_alternative_definition_properties_count_as_a_definition(definition):
     assert report.issues == []
 
 
-def test_inverse_partner_satisfies_the_definition_with_an_alternative():
+@pytest.mark.parametrize(
+    ("value", "definition"),
+    [
+        pytest.param(Literal(" \t"), SKOS.definition, id="blank"),
+        pytest.param(EX["illustration"], DCTERMS.description, id="iri"),
+    ],
+)
+def test_blank_or_non_literal_alternatives_do_not_count(value, definition):
+    person = EX["Person"]
+    g = _ontology_with(person, [(SKOS.prefLabel, value), (definition, value)])
+
+    report = check_definition_documentation(g)
+
+    assert [issue.missing for issue in report.issues] == [["label", "comment"]]
+
+    g.add((person, SKOS.prefLabel, Literal("Person", lang="en")))
+    g.add((person, definition, Literal("A human being.", lang="en")))
+
+    assert check_definition_documentation(g).issues == []
+
+
+@pytest.mark.parametrize(
+    ("definition", "comments"),
+    [
+        pytest.param(Literal("Relates a person to a friend.", lang="en"), 2, id="text"),
+        pytest.param(Literal(""), 0, id="blank"),
+    ],
+)
+def test_inverse_partner_satisfies_the_comment_check_with_text(definition, comments):
     g = Graph()
     g.add((EX["ontology"], RDF.type, OWL.Ontology))
     for name in ("hasFriend", "friendOf"):
         g.add((EX[name], RDF.type, OWL.ObjectProperty))
         g.add((EX[name], RDFS.label, Literal(name, lang="en")))
     g.add((EX["hasFriend"], OWL.inverseOf, EX["friendOf"]))
-    g.add((EX["friendOf"], SKOS.definition, Literal("Relates a person to a friend.", lang="en")))
+    g.add((EX["friendOf"], SKOS.definition, definition))
 
     report = check_definition_documentation(g)
 
-    assert report.with_comment == 2
-    assert report.issues == []
+    assert report.with_comment == comments
+    assert len(report.missing_comment) == 2 - comments
