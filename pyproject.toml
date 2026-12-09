@@ -30,7 +30,7 @@ dependencies = [
     "rich>=13.0",
     "python-multipart>=0.0.9",
     "pyshacl==0.40.0",
-    "owlrl>=7.6.2,<8",
+    "reasonable==0.4.4",
     "defusedxml>=0.7.1",
 ]
 

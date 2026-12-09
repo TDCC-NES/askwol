@@ -1217,9 +1217,8 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   <a href="https://www.w3.org/TR/owl2-direct-semantics/" target="_blank" rel="noopener">OWL 2 Direct Semantics</a>
   formally defines when an ontology is consistent and when a class is
   satisfiable; a reasoner can derive consequences from your axioms and
-  detect contradictions you didn&rsquo;t intend. askwol displays a summary
-  and two types of logical finding in the
-  <strong>Reasoner checks</strong> section of the report:</p>
+  detect contradictions you didn&rsquo;t intend. askwol displays selected
+  logical findings in the <strong>Reasoner checks</strong> section of the report.</p>
   <ul>
     <li><strong>Logical findings</strong>: a summary of the selected
     contradiction and class-satisfiability checks. Passing these checks
@@ -1242,10 +1241,10 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   <p>Each inconsistent individual and each unsatisfiable class is reported
   as an <strong>error</strong>.</p>
   <div class="tip"><span class="tag practice">TDCC guideline</span> askwol
-  runs a lightweight
-  <a href="https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs_using_Rules" target="_blank" rel="noopener">OWL RL/RDF</a>
-  reasoner on the <strong>current ontology only</strong>; it does
-  <em>not</em> follow <code>owl:imports</code>. This is an implementation
+  uses <a href="https://github.com/gtfierro/reasonable" target="_blank" rel="noopener">Reasonable</a> for selected
+  <a href="https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs_using_Rules" target="_blank" rel="noopener">OWL 2 RL</a>
+  checks on the <strong>submitted ontology</strong>. It does <em>not</em>
+  follow <code>owl:imports</code>. This is an implementation
   tradeoff, not a spec requirement. The results cover selected class
   membership and named-class satisfiability patterns, not all logical
   contradictions. RDF-based rules can differ from OWL Direct Semantics for
