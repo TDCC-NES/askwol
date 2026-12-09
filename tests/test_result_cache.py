@@ -132,10 +132,13 @@ def test_the_oldest_entries_are_dropped_past_the_limit(monkeypatch):
     assert result_cache.load("https://example.org/4.ttl", content_digest=DIGEST, root_path="").html == "<p>4</p>"
 
 
-def test_an_entry_is_kept_for_as_long_as_the_document_is_unchanged():
-    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
-    _rewrite_entry(stored_at=time.time() - 365 * 24 * 3600)
-    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="").html == "<p>report</p>"
+def test_ordinary_url_reports_expire_after_one_day_by_default():
+    result_cache.store(OWN_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    one_day_ago = time.time() - 24 * 60 * 60
+    _rewrite_entry(stored_at=one_day_ago + 60)
+    assert result_cache.load(OWN_URL, content_digest=DIGEST, root_path="") is not None
+    _rewrite_entry(stored_at=one_day_ago - 60)
+    assert result_cache.load(OWN_URL, content_digest=DIGEST, root_path="") is None
 
 
 def test_an_entry_stored_with_a_ttl_is_validated_again_after_it():
@@ -162,10 +165,10 @@ def test_examples_expire_after_four_weeks_by_default():
     assert result_cache.load_example(EXAMPLE_URL, root_path="") is None
 
 
-def test_an_entry_with_an_unreadable_ttl_does_not_expire():
-    result_cache.store(EXAMPLE_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
-    _rewrite_entry(ttl="soon", stored_at=time.time() - 365 * 24 * 3600)
-    assert result_cache.load(EXAMPLE_URL, content_digest=DIGEST, root_path="").html == "<p>report</p>"
+def test_an_entry_with_an_unreadable_ttl_uses_the_default():
+    result_cache.store(OWN_URL, "<p>report</p>", content_digest=DIGEST, root_path="")
+    _rewrite_entry(ttl="soon", stored_at=time.time() - 25 * 60 * 60)
+    assert result_cache.load(OWN_URL, content_digest=DIGEST, root_path="") is None
 
 
 def test_an_entry_from_another_version_is_ignored():
@@ -310,6 +313,57 @@ def test_a_recheck_sends_the_validators_and_accepts_not_modified(url_client, mon
     assert "Cached report. Last checked" in second.text
     assert second.headers[result_cache.REPORT_CACHE_HEADER] == "fresh"
     assert validated == [EXAMPLE_URL]
+
+
+@respx.mock
+def test_example_redirect_target_change_invalidates_the_report(url_client, monkeypatch):
+    client, validated, _ = url_client
+    monkeypatch.setenv("ASKWOL_EXAMPLE_RECHECK", "0")
+    old_target = "https://example.org/old/ontology.ttl"
+    new_target = "https://example.org/new/ontology.ttl"
+
+    def redirect(target):
+        return httpx.Response(302, headers={"location": target})
+
+    def respond(request):
+        if request.headers.get("if-none-match") == '"same"':
+            return httpx.Response(304)
+        return httpx.Response(
+            200, content=TURTLE, headers={"content-type": "text/turtle", "etag": '"same"'},
+        )
+
+    entry = respx.get(EXAMPLE_URL).mock(side_effect=[redirect(old_target), redirect(old_target), redirect(new_target)])
+    old = respx.get(old_target).mock(side_effect=respond)
+    new = respx.get(new_target).mock(side_effect=respond)
+    for _ in range(3):
+        assert client.get("/validate", params={"url": EXAMPLE_URL}).status_code == 200
+
+    assert validated == [EXAMPLE_URL, EXAMPLE_URL]
+    assert all("if-none-match" not in call.request.headers for call in entry.calls)
+    assert old.calls.last.request.headers["if-none-match"] == '"same"'
+    assert "if-none-match" not in new.calls.last.request.headers
+    assert json.loads(_entry_file().read_text(encoding="utf-8"))["final_url"] == new_target
+
+
+@pytest.mark.parametrize("url", [OWN_URL, EXAMPLE_URL])
+@respx.mock
+def test_changed_rdf_format_invalidates_the_report(url_client, monkeypatch, url):
+    client, validated, status = url_client
+    monkeypatch.setenv("ASKWOL_EXAMPLE_RECHECK", "0")
+    responses = [httpx.Response(
+        200, content=TURTLE, headers={"content-type": "text/turtle", "etag": '"same"'},
+    )]
+    if url == EXAMPLE_URL:
+        responses.append(httpx.Response(304, headers={"content-type": "application/rdf+xml"}))
+    responses.append(httpx.Response(200, content=TURTLE, headers={"content-type": "application/rdf+xml"}))
+    route = respx.get(url).mock(side_effect=responses)
+
+    assert client.get("/validate", params={"url": url}).status_code == 200
+    status["code"] = 422
+
+    assert client.get("/validate", params={"url": url}).status_code == 422
+    assert "if-none-match" not in route.calls.last.request.headers
+    assert validated == [url, url]
 
 
 @pytest.mark.parametrize(("limit", "expected_status", "validation_count"), [(2, 200, 2), (1, 429, 1)])
@@ -551,6 +605,17 @@ def test_an_upload_with_another_base_uri_is_validated_again(upload_client):
     assert validated == ["ontology.ttl", "ontology.ttl"]
 
 
+def test_an_upload_with_another_rdf_format_is_validated_again(upload_client):
+    client, validated, status = upload_client
+    assert _post(client).status_code == 200
+    status["code"] = 422
+
+    response = client.post("/validate", files={"file": ("ontology.ttl", TURTLE, "application/rdf+xml")})
+
+    assert response.status_code == 422
+    assert validated == ["ontology.ttl", "ontology.ttl"]
+
+
 def test_an_upload_entry_holds_the_checksum_and_no_file_content(upload_client):
     client, _, _ = upload_client
     _post(client)
@@ -590,6 +655,7 @@ def test_a_zero_upload_ttl_keeps_the_report_until_the_bytes_change(upload_client
     monkeypatch.setenv("ASKWOL_CACHE_UPLOAD_TTL", "0")
     _post(client)
     assert json.loads(_entry_file().read_text(encoding="utf-8"))["ttl"] == 0.0
+    _rewrite_entry(stored_at=time.time() - 25 * 60 * 60)
     _post(client)
     assert validated == ["ontology.ttl"]
 
