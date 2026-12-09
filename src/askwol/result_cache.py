@@ -14,7 +14,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import NamedTuple
 
-DEFAULT_TTL_SECONDS = 0.0
+DEFAULT_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_EXAMPLE_TTL_SECONDS = 28 * 24 * 60 * 60
 DEFAULT_RETRY_TTL_SECONDS = 3600.0
 DEFAULT_UPLOAD_TTL_SECONDS = 3600.0
@@ -64,9 +64,9 @@ def touch(path: Path) -> None:
         pass
 
 
-def ttl_seconds() -> float:
+def ttl_seconds(default: float = DEFAULT_TTL_SECONDS) -> float:
     """How long any entry stays valid."""
-    return env_number("ASKWOL_CACHE_TTL", DEFAULT_TTL_SECONDS)
+    return env_number("ASKWOL_CACHE_TTL", default)
 
 
 def retry_ttl_seconds() -> float:
@@ -164,11 +164,28 @@ class Cached(NamedTuple):
     content_digest: str | None = None
     etag: str | None = None
     last_modified: str | None = None
+    final_url: str | None = None
+    rdf_format: str | None = None
+
+    def matches_source(self, content_digest: str, final_url: str, rdf_format: str) -> bool:
+        return (self.content_digest, self.final_url, self.rdf_format) == (
+            content_digest, final_url, rdf_format,
+        )
 
 
-def load(key: str, *, content_digest: str, root_path: str) -> Cached | None:
+def _cached_entry(entry: dict, html: str, stored_at: float) -> Cached:
+    return Cached(
+        html, stored_at, _string_in(entry, "content_digest"),
+        _string_in(entry, "etag"), _string_in(entry, "last_modified"),
+        _string_in(entry, "final_url"), _string_in(entry, "rdf_format"),
+    )
+
+
+def load(
+    key: str, *, content_digest: str, root_path: str, default_ttl: float = DEFAULT_TTL_SECONDS,
+) -> Cached | None:
     """Cached report for these bytes."""
-    return _load(key, content_digest=content_digest, root_path=root_path, ttl=ttl_seconds())
+    return _load(key, content_digest=content_digest, root_path=root_path, ttl=ttl_seconds(default_ttl))
 
 
 def load_example(
@@ -207,10 +224,7 @@ def _load(
     if not isinstance(html, str) or not html:
         return None
     touch(path)
-    return Cached(
-        html, stored_at, _string_in(entry, "content_digest"),
-        _string_in(entry, "etag"), _string_in(entry, "last_modified"),
-    )
+    return _cached_entry(entry, html, stored_at)
 
 
 def load_stale(key: str, *, root_path: str) -> Cached | None:
@@ -228,18 +242,17 @@ def load_stale(key: str, *, root_path: str) -> Cached | None:
             return None
         html = entry["html"]
         stored_at = float(entry.get("stored_at") or 0.0)
-        digest = _string_in(entry, "content_digest")
-        etag, last_modified = _string_in(entry, "etag"), _string_in(entry, "last_modified")
     except (OSError, ValueError, TypeError, KeyError):
         return None
     if not isinstance(html, str) or not html:
         return None
-    return Cached(html, stored_at, digest, etag, last_modified)
+    return _cached_entry(entry, html, stored_at)
 
 
 def store(
     key: str, html: str, *, content_digest: str, root_path: str, ttl: float | None = None,
     etag: str | None = None, last_modified: str | None = None,
+    final_url: str | None = None, rdf_format: str | None = None,
 ) -> bool:
     """Store the report and report whether it was kept."""
     if not caching_enabled():
@@ -255,6 +268,8 @@ def store(
         "ttl": float(ttl) if ttl and ttl > 0 else 0.0,
         "etag": etag,
         "last_modified": last_modified,
+        "final_url": final_url,
+        "rdf_format": rdf_format,
         "html": html,
     }
     tmp_path: Path | None = None

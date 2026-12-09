@@ -174,7 +174,7 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ASKWOL_RATE_LIMIT` | `20` | Validation requests per client IP per minute, per worker; `0` disables. |
-| `ASKWOL_CACHE_TTL` | 4 weeks for examples | Report cache lifetime in seconds. A source change or an expired report triggers validation. |
+| `ASKWOL_CACHE_TTL` | 4 weeks for examples, 24 hours for other URLs | Report cache lifetime in seconds. A source change or an expired report triggers validation. |
 | `ASKWOL_EXAMPLE_RECHECK` | `60` | Seconds before an example source is checked again; `0` checks on every visit. |
 | `ASKWOL_CACHE` | `on` | Set to `off` to turn every cache off. |
 | `ASKWOL_CACHE_DIR` | `data/cache` | Report cache directory; Docker uses `/data/cache`. |

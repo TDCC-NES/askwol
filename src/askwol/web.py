@@ -619,32 +619,54 @@ async def _fetch_source(url: str, cached: result_cache.Cached | None) -> _Source
         "application/n-triples;q=0.7, text/n3;q=0.6, */*;q=0.1"
     )
 
-    headers = {"Accept": accept_header}
-    if cached is not None and cached.etag:
-        headers["If-None-Match"] = cached.etag
-    if cached is not None and cached.last_modified:
-        headers["If-Modified-Since"] = cached.last_modified
+    validators: dict[str, str] = {}
+    if cached is not None and cached.final_url is not None and cached.rdf_format is not None:
+        if cached.etag:
+            validators["If-None-Match"] = cached.etag
+        if cached.last_modified:
+            validators["If-Modified-Since"] = cached.last_modified
+
+    async def add_validators(request: httpx.Request) -> None:
+        # A redirect can copy these headers onto a request for a different resource.
+        if cached is not None and str(request.url) == cached.final_url:
+            request.headers.update(validators)
+        else:
+            for name in validators:
+                request.headers.pop(name, None)
 
     async with httpx.AsyncClient(
         follow_redirects=True,
         timeout=30,
-        event_hooks={"request": [block_private_network_requests]},
-    ) as client, client.stream("GET", url, headers=headers) as resp:
-        if resp.status_code == 304 and cached is not None:
-            return _Source(None, None, str(resp.url))
-        resp.raise_for_status()
-        rdf_format = select_rdf_format(str(resp.url), content_type=resp.headers.get("content-type"))
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in resp.aiter_bytes(1024 * 1024):
-            total += len(chunk)
-            if total > MAX_UPLOAD_SIZE:
-                raise _SourceTooLarge
-            chunks.append(chunk)
-        return _Source(
-            b"".join(chunks), rdf_format, str(resp.url),
-            resp.headers.get("etag"), resp.headers.get("last-modified"),
-        )
+        event_hooks={"request": [block_private_network_requests, add_validators]},
+    ) as client, client.stream("GET", url, headers={"Accept": accept_header}) as resp:
+        final_url = str(resp.url)
+        content_type = resp.headers.get("content-type")
+        if resp.status_code == 304 and validators and cached is not None and final_url == cached.final_url:
+            if not content_type:
+                return _Source(None, cached.rdf_format, final_url)
+            try:
+                unchanged = select_rdf_format(final_url, content_type=content_type) == cached.rdf_format
+            except InputError:
+                unchanged = False
+            if unchanged:
+                return _Source(None, cached.rdf_format, final_url)
+        else:
+            resp.raise_for_status()
+            rdf_format = select_rdf_format(final_url, content_type=content_type)
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_UPLOAD_SIZE:
+                    raise _SourceTooLarge
+                chunks.append(chunk)
+            return _Source(
+                b"".join(chunks), rdf_format, final_url,
+                resp.headers.get("etag"), resp.headers.get("last-modified"),
+            )
+
+    # A 304 with new syntax metadata needs a full response.
+    return await _fetch_source(url, None)
 
 
 async def _validate_url(
@@ -688,18 +710,16 @@ async def _validate_url(
     final_url, etag, last_modified = source.final_url, source.etag, source.last_modified
     content_digest = result_cache.digest(content)
     if url in EXAMPLE_URLS:
-        if cached is not None and cached.content_digest == content_digest:
+        if cached is None or not cached.matches_source(content_digest, final_url, rdf_format):
+            cached = result_cache.load_example(url, content_digest=content_digest, root_path=ROOT_PATH)
+        if cached is not None and cached.matches_source(content_digest, final_url, rdf_format):
             _note_recheck(url, cached)
             return _cached_report(cached.html, cached.stored_at)
-        cached_example = result_cache.load_example(url, content_digest=content_digest, root_path=ROOT_PATH)
-        if cached_example is not None:
-            _note_recheck(url, cached_example)
-            return _cached_report(cached_example.html, cached_example.stored_at)
         if _rate_limited(rate_limit_ip):
             return HTMLResponse(f"<p>{_RATE_LIMIT_MESSAGE}</p>", status_code=429)
     else:
         cached = result_cache.load(url, content_digest=content_digest, root_path=ROOT_PATH)
-        if cached is not None:
+        if cached is not None and cached.matches_source(content_digest, final_url, rdf_format):
             return HTMLResponse(cached.html, headers={result_cache.REPORT_CACHE_HEADER: "fresh"})
 
     async def produce() -> _Validated:
@@ -711,10 +731,12 @@ async def _validate_url(
         _store_report(
             url, validated, content_digest=content_digest, ttl=validated.cache_ttl,
             etag=etag, last_modified=last_modified,
+            final_url=final_url, rdf_format=rdf_format,
         )
         return validated
 
-    return _report_response(await _validated_once(_shared_key(url, content_digest), produce))
+    key = _shared_key(url, content_digest, final_url, rdf_format)
+    return _report_response(await _validated_once(key, produce))
 
 
 def _upload_cache_ttl(report_ttl: float | None) -> float | None:
@@ -740,13 +762,14 @@ async def _validate_upload(
     content_digest = result_cache.digest(content)
     key = (
         result_cache.upload_key(
-            source, content_digest, base_uri=base_uri, input_format=input_format,
+            source, content_digest, base_uri=base_uri, input_format=rdf_format,
         )
         if result_cache.uploads_cached()
         else None
     )
     if key is not None:
-        cached = result_cache.load(key, content_digest=content_digest, root_path=ROOT_PATH)
+        # The upload lifetime is stored on the entry itself.
+        cached = result_cache.load(key, content_digest=content_digest, root_path=ROOT_PATH, default_ttl=0.0)
         if cached is not None:
             return HTMLResponse(cached.html, headers={result_cache.REPORT_CACHE_HEADER: "fresh"})
 
@@ -803,8 +826,8 @@ _shared_validations: dict[str, _SharedValidation] = {}
 _shared_fetches: dict[str, _SharedValidation] = {}
 
 
-def _shared_key(key: str, content_digest: str) -> str:
-    return f"{key}\n{content_digest}"
+def _shared_key(key: str, *parts: str) -> str:
+    return "\n".join((key, *parts))
 
 
 async def _shared_once(
@@ -850,6 +873,7 @@ def _report_response(validated: _Validated) -> HTMLResponse:
 def _store_report(
     key: str, validated: _Validated, *, content_digest: str, ttl: float | None,
     etag: str | None = None, last_modified: str | None = None,
+    final_url: str | None = None, rdf_format: str | None = None,
 ) -> None:
     """Keep only a finished report."""
     if validated.response.status_code == 200:
@@ -857,6 +881,7 @@ def _store_report(
             key, validated.response.body.decode("utf-8"),
             content_digest=content_digest, root_path=ROOT_PATH, ttl=ttl,
             etag=etag, last_modified=last_modified,
+            final_url=final_url, rdf_format=rdf_format,
         )
         if stored:
             validated.response.headers[result_cache.REPORT_CACHE_HEADER] = "fresh"
