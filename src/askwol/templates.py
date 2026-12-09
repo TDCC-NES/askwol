@@ -20,6 +20,7 @@ from askwol.checks import (
     GUIDE_CHECK_NUMBERS,
     render_checks_api_description,
 )
+from askwol.example_ontologies import EXAMPLE_ONTOLOGIES, SAMPLE_LABEL, SAMPLE_URL_PATH
 
 __all__ = [
     "CHECKS",
@@ -209,13 +210,7 @@ UPLOAD_HTML = """<!DOCTYPE html>
       <input type="url" id="url-input" name="url" placeholder="https://example.org/ontology.ttl" required>
       <div class="examples" role="group" aria-labelledby="examples-label">
         <span id="examples-label">Examples</span>
-        <button type="button" class="example" data-url="http://xmlns.com/foaf/spec/index.rdf">FOAF</button>
-        <button type="button" class="example" data-url="https://www.w3.org/ns/prov.ttl">PROV-O</button>
-        <button type="button" class="example" data-url="https://www.w3.org/2006/time">Time</button>
-        <button type="button" class="example" data-url="https://raw.githubusercontent.com/opengeospatial/geosemantics-semantic-resources/refs/heads/main/resources/geosparql-swg/geosparql-1.1/ontologies/geo.ttl">GeoSPARQL</button>
-        <button type="button" class="example" data-url="https://www.w3.org/TR/owl-guide/wine.rdf">Wine</button>
-        <button type="button" class="example" data-url="https://cidoc-crm.org/rdfs/7.1.3/CIDOC_CRM_v7.1.3.rdfs">CIDOC CRM</button>
-        <button type="button" class="example" data-url="https://lod-4tu.tudelft.nl/ontologies/sample.ttl">sample ontology</button>
+        <!--EXAMPLES-->
       </div>
     </div>
 
@@ -273,7 +268,10 @@ UPLOAD_HTML = """<!DOCTYPE html>
     });
     document.querySelectorAll('.example[data-url]').forEach(function(btn) {
       btn.addEventListener('click', function() {
-        urlInput.value = btn.dataset.url;
+        var target = btn.dataset.url;
+        urlInput.value = /^[a-z][a-z0-9+.-]*:/i.test(target)
+          ? target
+          : new URL(target, location.href).href;
         urlInput.focus();
       });
     });
@@ -1347,7 +1345,7 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   negotiation, or through an HTTP redirect.</p>
   <div class="tip">Keep the <strong>namespace IRI</strong> and the
   <strong>document URL</strong> consistent. In the
-  <a href="https://lod-4tu.tudelft.nl/ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>,
+  <a href="ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>,
   terms live under <code>https://lod-4tu.tudelft.nl/dataset#</code>, and
   dereferencing <code>https://lod-4tu.tudelft.nl/dataset</code> (no fragment)
   returns the ontology itself, directly or via redirect.</div>
@@ -1468,6 +1466,17 @@ def _render_checks_overview() -> str:
     return "\n".join(parts)
 
 
+def _render_examples() -> str:
+    """Example buttons under the URL field."""
+    examples = [*EXAMPLE_ONTOLOGIES, (SAMPLE_LABEL, SAMPLE_URL_PATH)]
+    return "\n".join(
+        f'        <button type="button" class="example" '
+        f'data-url="{escape(url, quote=True)}">{escape(label)}</button>'
+        for label, url in examples
+    )
+
+
+UPLOAD_HTML = UPLOAD_HTML.replace("<!--EXAMPLES-->", _render_examples())
 UPLOAD_HTML = UPLOAD_HTML.replace("<!--CHECKS_OVERVIEW-->", _render_checks_overview())
 UPLOAD_HTML = UPLOAD_HTML.replace("<!--ICONS-->", PAGE_ICON_LINKS)
 
@@ -1657,7 +1666,7 @@ GUIDE_HTML = f"""<!DOCTYPE html>
   </div>
 
   <div class="tip">Want a worked example? The
-  <a href="https://lod-4tu.tudelft.nl/ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>
+  <a href="ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>
   illustrates the publishing conventions below. Load it from the
   <a href="./">home page</a> (the <strong>sample ontology</strong> button) to view its report.</div>
 

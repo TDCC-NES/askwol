@@ -15,6 +15,7 @@ import asyncio
 import json
 import sys
 
+from askwol.cache import OntologyCache
 from askwol.pipeline import run_full_validation
 
 
@@ -29,6 +30,7 @@ async def _run(args: argparse.Namespace) -> dict:
         display_name=args.display_name,
         base_uri=args.base_uri,
         skip_resolution=args.skip_resolution,
+        cache=OntologyCache(persist=True),
         phase=_emit_phase,
     )
     return {"report": report.model_dump(mode="json"), "mermaid": mermaid}
