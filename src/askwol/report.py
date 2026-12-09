@@ -217,7 +217,9 @@ class _MarkdownReport:
         if it and it.status != Status.SKIP:
             self.w(f"| Internal terms defined | {it.defined}/{it.total_referenced} |")
             if it.undefined:
-                self.w(f"| **Internal terms referenced but not defined** | **{len(it.undefined)}** |")
+                label = ("Internal terms not defined in this document" if it.unchecked_imports
+                         else "Internal terms referenced but not defined")
+                self.w(f"| **{label}** | **{len(it.undefined)}** |")
         reasoner = self.report.reasoner
         if reasoner:
             self.w(f"| Contradictions | {'detected' if reasoner.inconsistent_individuals else 'none detected'} |")
@@ -248,7 +250,8 @@ class _MarkdownReport:
             self.w("## Imports")
             self.w("")
             self.w("Directly declared `owl:imports` targets must provide parseable RDF. "
-              "Nested imports are not followed, and imported axioms are not used by the other checks.")
+              "Nested imports are not followed, and imported axioms are not merged, but "
+              "a term defined in a direct import counts as defined.")
             self.w("")
             if imp.skipped:
                 self.w(f"> {len(imp.checks)} declared import(s), resolution skipped")
@@ -581,8 +584,11 @@ class _MarkdownReport:
               "defined (they never appear as the subject of a triple). Usually a typo "
               "or a forgotten declaration.")
             self.w("")
-            self.w(f"> {it.defined}/{it.total_referenced} referenced terms defined, {len(it.undefined)} undefined")
+            self.w(f"> {it.defined}/{it.total_referenced} referenced terms defined, {len(it.undefined)} {it.missing_word}")
             self.w("")
+            if it.unresolved_note():
+                self.w(it.unresolved_note())
+                self.w("")
             self.w("| Term | Full IRI |")
             self.w("|------|----------|")
             for issue in it.undefined:
@@ -1268,8 +1274,13 @@ class _ConsoleReport:
         it = self.report.internal_terms
         if it and it.status != Status.SKIP and it.undefined:
             self.console.print()
-            self.console.print(_flag(RULE_SEVERITY[Rule.INTERNAL_TERM_UNDEFINED], f"Internal term definitions  -  {len(it.undefined)} referenced but never defined"))
-            it_table = Table(title="Undefined internal terms", show_lines=True)
+            phrase = ("not defined in this document" if it.unchecked_imports
+                      else "referenced but never defined")
+            self.console.print(_flag(RULE_SEVERITY[Rule.INTERNAL_TERM_UNDEFINED], f"Internal term definitions  -  {len(it.undefined)} {phrase}"))
+            if it.unresolved_note():
+                self.console.print(Text(it.unresolved_note(), style="dim"))
+            title = "Unconfirmed internal terms" if it.unchecked_imports else "Undefined internal terms"
+            it_table = Table(title=title, show_lines=True)
             it_table.add_column("Term")
             it_table.add_column("Full IRI")
             for issue in it.undefined:

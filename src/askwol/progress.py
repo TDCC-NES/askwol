@@ -34,16 +34,17 @@ from askwol import usage
 
 # The steps the pipeline reports, in order (see pipeline.run_full_validation).
 # A URL submission has an extra first step: fetching the ontology.
-_PIPELINE_STEPS = ("parsing", "checks", "reasoner", "namespaces")
+_PIPELINE_STEPS = ("parsing", "imports", "checks", "reasoner", "namespaces")
 UPLOAD_FLOW = _PIPELINE_STEPS
 URL_FLOW = ("fetching", *_PIPELINE_STEPS)
 
 LABELS = {
     "fetching": "Fetching the ontology",
     "parsing": "Reading and parsing the ontology",
+    "imports": "Resolving the declared imports",
     "checks": "Running the ontology checks",
     "reasoner": "Running the reasoner checks",
-    "namespaces": "Checking namespaces, imports and external terms",
+    "namespaces": "Checking namespaces and external terms",
 }
 
 # A finished job stays visible briefly so a poll that lands while the report

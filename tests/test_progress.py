@@ -35,7 +35,7 @@ _PHASED_WORKER = [
     textwrap.dedent(
         """
         import json, sys, time
-        for phase in ("parsing", "checks", "reasoner", "namespaces", "done"):
+        for phase in ("parsing", "imports", "checks", "reasoner", "namespaces", "done"):
             sys.stderr.write(json.dumps({"phase": phase}) + "\\n")
             sys.stderr.flush()
             time.sleep(0.4)
@@ -66,14 +66,14 @@ def _client() -> httpx.AsyncClient:
 def test_track_registers_a_running_job_at_its_first_step():
     with progress.track(IP, "a.ttl", steps=progress.UPLOAD_FLOW):
         snap = progress.snapshot(IP, "a.ttl")
-    assert snap == {"state": "running", "step": 1, "steps": 4, "label": progress.LABELS["parsing"]}
+    assert snap == {"state": "running", "step": 1, "steps": 5, "label": progress.LABELS["parsing"]}
 
 
 def test_url_submissions_have_an_extra_fetching_step():
     with progress.track(IP, "http://example.org/o.ttl", steps=progress.URL_FLOW):
         snap = progress.snapshot(IP, "http://example.org/o.ttl")
     assert snap["step"] == 1
-    assert snap["steps"] == 5
+    assert snap["steps"] == 6
     assert snap["label"] == progress.LABELS["fetching"]
 
 
@@ -82,10 +82,10 @@ def test_report_advances_the_job_and_ignores_unknown_phases():
         progress.report("parsing")
         assert progress.snapshot(IP, "a.ttl")["step"] == 2
         progress.report("namespaces")
-        assert progress.snapshot(IP, "a.ttl")["step"] == 5
+        assert progress.snapshot(IP, "a.ttl")["step"] == 6
         for ignored in ("done", "no-such-phase"):
             progress.report(ignored)
-            assert progress.snapshot(IP, "a.ttl")["step"] == 5
+            assert progress.snapshot(IP, "a.ttl")["step"] == 6
 
 
 def test_report_outside_a_tracked_request_does_nothing():
@@ -95,7 +95,7 @@ def test_report_outside_a_tracked_request_does_nothing():
 def test_finished_job_reads_as_finishing_and_then_expires(monkeypatch):
     with progress.track(IP, "a.ttl", steps=progress.UPLOAD_FLOW):
         pass
-    assert progress.snapshot(IP, "a.ttl") == {"state": "finishing", "steps": 4}
+    assert progress.snapshot(IP, "a.ttl") == {"state": "finishing", "steps": 5}
 
     monkeypatch.setattr(progress, "FINISHED_TTL_SECONDS", -1)
     assert progress.snapshot(IP, "a.ttl") == {"state": "waiting"}
@@ -160,7 +160,7 @@ def test_another_worker_process_can_see_a_running_job():
         progress.report("checks")
         progress._latest.clear()
         assert progress.snapshot(IP, "a.ttl") == {
-            "state": "running", "step": 3, "steps": 5, "label": progress.LABELS["checks"],
+            "state": "running", "step": 4, "steps": 6, "label": progress.LABELS["checks"],
         }
 
 
@@ -168,7 +168,7 @@ def test_another_worker_process_sees_a_finished_job_and_then_nothing(monkeypatch
     with progress.track(IP, "a.ttl", steps=progress.UPLOAD_FLOW):
         pass
     progress._latest.clear()
-    assert progress.snapshot(IP, "a.ttl") == {"state": "finishing", "steps": 4}
+    assert progress.snapshot(IP, "a.ttl") == {"state": "finishing", "steps": 5}
 
     monkeypatch.setattr(progress, "FINISHED_TTL_SECONDS", -1)
     assert progress.snapshot(IP, "a.ttl") == {"state": "waiting"}
@@ -218,8 +218,8 @@ def test_progress_still_works_inside_one_process_when_usage_tracking_is_disabled
     monkeypatch.setattr(usage, "_DISABLED", True)
     with progress.track(IP, "a.ttl", steps=progress.UPLOAD_FLOW):
         progress.report("reasoner")
-        assert progress.snapshot(IP, "a.ttl")["step"] == 3
-    assert progress.snapshot(IP, "a.ttl") == {"state": "finishing", "steps": 4}
+        assert progress.snapshot(IP, "a.ttl")["step"] == 4
+    assert progress.snapshot(IP, "a.ttl") == {"state": "finishing", "steps": 5}
 
 
 def test_stale_jobs_left_by_a_dead_process_are_cleaned_up(monkeypatch):
@@ -274,11 +274,11 @@ async def test_progress_follows_a_real_worker_through_its_steps(monkeypatch):
     running = [s for s in seen if s["state"] == "running"]
     steps = [s["step"] for s in running]
     assert steps == sorted(steps), "steps must only move forward"
-    assert {1, 2, 3, 4} <= set(steps)
-    assert {s["steps"] for s in running} == {4}
+    assert {1, 2, 3, 4, 5} <= set(steps)
+    assert {s["steps"] for s in running} == {5}
     assert all(s["label"] for s in running)
     # Once the work is done the response is still on its way to the browser.
-    assert after == {"state": "finishing", "steps": 4}
+    assert after == {"state": "finishing", "steps": 5}
 
 
 @pytest.mark.asyncio

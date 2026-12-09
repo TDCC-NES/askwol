@@ -16,7 +16,7 @@ from __future__ import annotations
 from rdflib import Graph, URIRef
 from rdflib.namespace import DCTERMS, OWL, RDF, RDFS
 
-from askwol.iri_utils import local_name as _local_name, ontology_namespaces as _ontology_namespaces
+from askwol.iri_utils import local_name as _local_name, term_namespaces as _term_namespaces
 from askwol.models import InternalTermIssue, InternalTermReference, InternalTermsReport, Status
 
 # rdf:type values that mark a subject as a term the ontology defines itself;
@@ -59,7 +59,12 @@ _VERSION_PROPERTIES = (
 )
 
 
-def check_internal_terms(graph: Graph) -> InternalTermsReport:
+def check_internal_terms(
+    graph: Graph,
+    imported_terms: set[str] | None = None,
+    unresolved_imports: list[str] | None = None,
+    unchecked_imports: list[str] | None = None,
+) -> InternalTermsReport:
     """Flag terms in the ontology's own namespace that are used but never defined.
 
     A term is *defined* when it appears as the subject of at least one triple.
@@ -79,7 +84,7 @@ def check_internal_terms(graph: Graph) -> InternalTermsReport:
             message="no terms are defined in the ontology's own namespace",
         )
 
-    own_ns = _ontology_namespaces(graph)
+    own_ns = _term_namespaces(graph)
     ontology_iris = {str(s) for s in graph.subjects(RDF.type, OWL.Ontology) if isinstance(s, URIRef)}
     version_iris = {
         str(o)
@@ -105,9 +110,11 @@ def check_internal_terms(graph: Graph) -> InternalTermsReport:
             if any(uri.startswith(ns) for ns in own_ns):
                 referenced.add(uri)
 
+    defined_by_imports = imported_terms or set()
     undefined_uris = sorted(
         uri for uri in referenced
-        if next(graph.triples((URIRef(uri), None, None)), None) is None
+        if uri not in defined_by_imports
+        and next(graph.triples((URIRef(uri), None, None)), None) is None
     )
     undefined_set = set(undefined_uris)
     undefined = [
@@ -119,10 +126,25 @@ def check_internal_terms(graph: Graph) -> InternalTermsReport:
         for uri in sorted(referenced)
     ]
 
+    broken = sorted(unresolved_imports or [])
+    unchecked = sorted(unchecked_imports or [])
+
     return InternalTermsReport(
         total_referenced=len(referenced),
         defined=len(referenced) - len(undefined),
+        unresolved_imports=broken if undefined else [],
+        unchecked_imports=unchecked if undefined else [],
         undefined=undefined,
         referenced=all_referenced,
-        status=Status.OK if not undefined else Status.FAIL,
+        status=_status(undefined, broken, unchecked),
     )
+
+
+def _status(
+    undefined: list[InternalTermIssue], broken: list[str], unchecked: list[str],
+) -> Status:
+    if not undefined:
+        return Status.OK
+    if broken:
+        return Status.FAIL
+    return Status.WARN if unchecked else Status.FAIL

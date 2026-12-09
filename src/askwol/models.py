@@ -364,12 +364,38 @@ class InternalTermsReport(BaseModel):
 
     total_referenced: int = 0
     defined: int = 0
+    unresolved_imports: list[str] = Field(default_factory=list)
+    unchecked_imports: list[str] = Field(default_factory=list)
     undefined: list[InternalTermIssue] = Field(default_factory=list)
     referenced: list[InternalTermReference] = Field(default_factory=list)
     status: Status = Status.SKIP
     message: str | None = None
 
+    @property
+    def missing_word(self) -> str:
+        return "unconfirmed" if self.unchecked_imports else "undefined"
+
+    def unresolved_note(self) -> str:
+        if self.unchecked_imports:
+            count = len(self.unchecked_imports)
+            noun = "import was" if count == 1 else "imports were"
+            return f"{count} {noun} not checked, so a definition there could not be seen."
+        if self.unresolved_imports:
+            count = len(self.unresolved_imports)
+            imports = "import" if count == 1 else "imports"
+            return f"{count} {imports} did not resolve, so a definition there could not be seen."
+        return ""
+
     def findings(self) -> list[Finding]:
+        if self.unchecked_imports or self.unresolved_imports:
+            reason = "was not checked" if self.unchecked_imports else "did not resolve"
+            return [
+                Finding.of(
+                    Rule.INTERNAL_TERM_UNDEFINED, t.term,
+                    f"{t.display_name} is not defined in this document, and an import that could define it {reason}.",
+                )
+                for t in self.undefined
+            ]
         return [
             Finding.of(Rule.INTERNAL_TERM_UNDEFINED, t.term, f"{t.display_name} is referenced but never defined.")
             for t in self.undefined

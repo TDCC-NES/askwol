@@ -16,7 +16,7 @@ from rdflib import Literal, URIRef
 
 from askwol.cache import OntologyCache
 from askwol.definition_docs import check_definition_documentation
-from askwol.imports_check import check_imports, skipped_imports
+from askwol.imports_check import check_imports, declared_imports, skipped_imports
 from askwol.input_utils import InputError, input_diagnostic
 from askwol.internal_terms import check_internal_terms
 from askwol.iri_scheme import check_iri_scheme
@@ -62,6 +62,20 @@ class OntologyTooLargeError(Exception):
 
 def _noop_phase(_phase: str) -> None:
     pass
+
+
+def _imported_definitions(graph, cache: OntologyCache) -> tuple[set[str], list[str]]:
+    defined: set[str] = set()
+    unresolved: list[str] = []
+    for iri in declared_imports(graph):
+        imported = cache.get(str(iri))
+        if imported is None:
+            unresolved.append(str(iri))
+        else:
+            defined.update(
+                str(s) for s in imported.subjects(unique=True) if isinstance(s, URIRef)
+            )
+    return defined, unresolved
 
 
 def _check_size_limits(parsed) -> None:
@@ -166,13 +180,25 @@ async def run_full_validation(
         if pfx not in parsed.used_prefixes:
             report.unused_prefixes.append(UnusedPrefix(prefix=pfx, uri=uri))
 
+    if skip_resolution:
+        report.imports = skipped_imports(parsed.graph)
+        imported_terms, broken_imports = set(), []
+        unchecked_imports = declared_imports(parsed.graph)
+    else:
+        phase("imports")
+        report.imports = await check_imports(parsed.graph, cache, timeout=timeout)
+        imported_terms, broken_imports = _imported_definitions(parsed.graph, cache)
+        unchecked_imports = []
+
     phase("checks")
     with shape_result_cache():
         report.lang_tags = check_lang_tags(parsed.graph, parsed.namespaces)
         report.ontology_metadata = validate_ontology_metadata(parsed.graph)
         report.license = check_license(parsed.graph)
         report.definition_docs = check_definition_documentation(parsed.graph)
-        report.internal_terms = check_internal_terms(parsed.graph)
+        report.internal_terms = check_internal_terms(
+            parsed.graph, imported_terms, broken_imports, unchecked_imports,
+        )
         report.term_inventory = check_term_inventory(parsed.graph)
         report.domains_ranges = check_domains_ranges(parsed.graph)
         report.datatypes = check_datatypes(parsed.graph)
@@ -184,7 +210,6 @@ async def run_full_validation(
     report.reasoner = run_reasoner_checks(parsed.graph)
 
     if skip_resolution:
-        report.imports = skipped_imports(parsed.graph)
         for prefix, uri in parsed.namespaces.items():
             report.namespaces.append(
                 NamespaceReport(prefix=prefix, uri=uri, resolution=_skip_check(prefix, uri))
@@ -193,7 +218,6 @@ async def run_full_validation(
         return report, mermaid
 
     phase("namespaces")
-    report.imports = await check_imports(parsed.graph, cache, timeout=timeout)
 
     # Only resolve and report namespaces that have subject-position terms
     active_ns = {pfx: uri for pfx, uri in parsed.namespaces.items()

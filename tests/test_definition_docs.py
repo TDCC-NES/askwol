@@ -37,6 +37,22 @@ def test_external_reused_terms_are_ignored():
     assert report.issues == []
 
 
+def test_obo_style_class_without_documentation_is_reported():
+    obo = Namespace("http://purl.obolibrary.org/obo/")
+    term = obo["RXNO_0000001"]
+    g = Graph()
+    g.add((obo["rxno.owl"], RDF.type, OWL.Ontology))
+    g.add((term, RDF.type, OWL.Class))
+
+    report = check_definition_documentation(g)
+
+    assert report.total_definitions == 1
+    assert report.with_label == report.with_comment == 0
+    assert [(issue.term, issue.missing) for issue in report.issues] == [
+        (str(term), ["label", "comment"]),
+    ]
+
+
 @pytest.mark.parametrize("properties", [[], [RDFS.label], [RDFS.label, RDFS.comment]])
 def test_deprecated_terms_are_exempt_but_documentation_counts_remain_actual(properties):
     g = Graph()

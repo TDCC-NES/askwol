@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from rdflib import OWL, RDF, RDFS, Graph, URIRef
 
-from askwol.iri_utils import ontology_stems
+from askwol.iri_utils import ontology_stems, term_namespaces
 from askwol.models import IRINamespaceStrategy, IRIStrategyReport, Status
 
 # RDF types that mark a node as something *defined* by the ontology.
@@ -71,6 +71,12 @@ def check_iri_strategy(graph: Graph) -> IRIStrategyReport:
         classified = _classify_stem(stem, defined)
         if classified is not None:
             namespaces.append(classified)
+
+    if not namespaces:
+        for found in sorted(term_namespaces(graph)):
+            classified = _classify_stem(found.rstrip("#/"), defined)
+            if classified is not None:
+                namespaces.append(classified)
 
     if not namespaces:
         return IRIStrategyReport(

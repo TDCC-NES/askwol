@@ -34,7 +34,16 @@
                     FILTER(
                         ((STRENDS(?ontologyNs, "#") || STRENDS(?ontologyNs, "/")) && STRSTARTS(STR(?this), ?ontologyNs)) ||
                         STRSTARTS(STR(?this), CONCAT(?ontologyNs, "#")) ||
-                        STRSTARTS(STR(?this), CONCAT(?ontologyNs, "/"))
+                        STRSTARTS(STR(?this), CONCAT(?ontologyNs, "/")) ||
+                        (
+                            # Match an OBO term prefix such as RXNO_ for rxno.owl.
+                            REGEX(STR(?ont), "/[^/]+[.](owl|obo|ttl|rdf)$", "i") &&
+                            STRSTARTS(STR(?this), CONCAT(
+                                REPLACE(STR(?ont), "[^/]+$", ""),
+                                UCASE(REPLACE(STR(?ont), "^.*/([^/]+)[.][^.]+$", "$1")),
+                                "_"
+                            ))
+                        )
                     )
                 }
                 UNION
