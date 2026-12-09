@@ -4,7 +4,7 @@ Check OWL ontologies during modelling and before publication. Get a report on na
 
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-blue.svg)](https://github.com/TDCC-NES/askwol/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/askwol)](https://pypi.org/project/askwol/)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![Tests](https://github.com/TDCC-NES/askwol/actions/workflows/tests.yml/badge.svg)](https://github.com/TDCC-NES/askwol/actions/workflows/tests.yml)
 
 **[Try online](https://askwol.net)** · **[Publishing guide](https://lod-4tu.tudelft.nl/askwol/guide)**
@@ -27,7 +27,7 @@ Reasoning uses the submitted document without imports. Passing these checks does
 
 ## Install
 
-Python **3.10+** is required. For the CLI only, install with [pipx](https://pipx.pypa.io/stable/):
+Python **3.12+** is required. For the CLI only, install with [pipx](https://pipx.pypa.io/stable/):
 
 ```bash
 pipx install askwol
