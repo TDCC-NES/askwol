@@ -46,8 +46,15 @@ async def check_imports(
     timeout: float = DEFAULT_TIMEOUT,
 ) -> ImportsReport:
     """Resolve every declared owl:imports target and report broken ones."""
-    declared = declared_imports(graph)
+    return await check_import_targets(declared_imports(graph), cache, timeout=timeout)
 
+
+async def check_import_targets(
+    declared: list[str],
+    cache: OntologyCache,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> ImportsReport:
+    """Resolve owl:imports targets read from the graph beforehand, and report broken ones."""
     if not declared:
         return ImportsReport(status=Status.OK, checks=[])
 

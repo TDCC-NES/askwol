@@ -166,6 +166,7 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | `ASKWOL_MAX_TRIPLES` | `500000` | Maximum triples per ontology. |
 | `ASKWOL_MAX_NAMESPACES` | `500` | Maximum declared prefixes per ontology. |
 | `ASKWOL_MAX_IMPORTS` | `200` | Maximum declared imports per ontology. |
+| `ASKWOL_OVERLAP_FETCHES` | `on` | Set to `off` to run the network fetches and the local checks one after another rather than at the same time. |
 | `ASKWOL_USAGE_DB` | `data/usage.db` | Usage database path; Docker uses `/data/usage.db`. |
 | `ASKWOL_USAGE_DISABLED` | unset | Set to `1` to disable usage tracking. |
 | `ASKWOL_STATS_TOKEN` | unset | Enables access to usage statistics. |

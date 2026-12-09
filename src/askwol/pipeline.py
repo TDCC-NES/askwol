@@ -8,6 +8,8 @@ web app) and directly by the CLI, so ``/validate``, ``/api/validate``, and
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -16,7 +18,7 @@ from rdflib import Literal, URIRef
 
 from askwol.cache import OntologyCache
 from askwol.definition_docs import check_definition_documentation
-from askwol.imports_check import check_imports, declared_imports, skipped_imports
+from askwol.imports_check import check_import_targets, declared_imports, skipped_imports
 from askwol.input_utils import InputError, input_diagnostic
 from askwol.internal_terms import check_internal_terms
 from askwol.iri_scheme import check_iri_scheme
@@ -52,6 +54,10 @@ from askwol.term_validator import validate_terms
 MAX_TRIPLES = int(os.environ.get("ASKWOL_MAX_TRIPLES", "500000"))
 MAX_NAMESPACES = int(os.environ.get("ASKWOL_MAX_NAMESPACES", "500"))
 MAX_IMPORTS = int(os.environ.get("ASKWOL_MAX_IMPORTS", "200"))
+
+OVERLAP_FETCHES = os.environ.get("ASKWOL_OVERLAP_FETCHES", "on").strip().lower() not in {
+    "0", "off", "false", "no",
+}
 
 PhaseCallback = Callable[[str], None]
 
@@ -98,6 +104,21 @@ def _check_size_limits(parsed) -> None:
 
 def _skip_check(prefix: str, uri: str) -> NamespaceCheck:
     return NamespaceCheck(prefix=prefix, uri=uri, status=Status.SKIP, error="Resolution skipped")
+
+
+def run_local_checks(parsed, report: ValidationReport) -> None:
+    """Run every check that reads only the parsed ontology."""
+    with shape_result_cache():
+        report.lang_tags = check_lang_tags(parsed.graph, parsed.namespaces)
+        report.ontology_metadata = validate_ontology_metadata(parsed.graph)
+        report.license = check_license(parsed.graph)
+        report.definition_docs = check_definition_documentation(parsed.graph)
+        report.term_inventory = check_term_inventory(parsed.graph)
+        report.domains_ranges = check_domains_ranges(parsed.graph)
+        report.datatypes = check_datatypes(parsed.graph)
+        report.iri_strategy = check_iri_strategy(parsed.graph)
+        report.iri_scheme = check_iri_scheme(parsed.graph, parsed.namespaces)
+        report.non_ontology_terms = check_non_ontology_terms(parsed.graph)
 
 
 def _input_failure(report: ValidationReport, exc: Exception, source: str | Path) -> None:
@@ -182,34 +203,13 @@ async def run_full_validation(
 
     if skip_resolution:
         report.imports = skipped_imports(parsed.graph)
-        imported_terms, broken_imports = set(), []
-        unchecked_imports = declared_imports(parsed.graph)
-    else:
-        phase("imports")
-        report.imports = await check_imports(parsed.graph, cache, timeout=timeout)
-        imported_terms, broken_imports = _imported_definitions(parsed.graph, cache)
-        unchecked_imports = []
-
-    phase("checks")
-    with shape_result_cache():
-        report.lang_tags = check_lang_tags(parsed.graph, parsed.namespaces)
-        report.ontology_metadata = validate_ontology_metadata(parsed.graph)
-        report.license = check_license(parsed.graph)
-        report.definition_docs = check_definition_documentation(parsed.graph)
+        phase("checks")
+        run_local_checks(parsed, report)
         report.internal_terms = check_internal_terms(
-            parsed.graph, imported_terms, broken_imports, unchecked_imports,
+            parsed.graph, set(), [], declared_imports(parsed.graph),
         )
-        report.term_inventory = check_term_inventory(parsed.graph)
-        report.domains_ranges = check_domains_ranges(parsed.graph)
-        report.datatypes = check_datatypes(parsed.graph)
-        report.iri_strategy = check_iri_strategy(parsed.graph)
-        report.iri_scheme = check_iri_scheme(parsed.graph, parsed.namespaces)
-        report.non_ontology_terms = check_non_ontology_terms(parsed.graph)
-
-    phase("reasoner")
-    report.reasoner = run_reasoner_checks(parsed.graph)
-
-    if skip_resolution:
+        phase("reasoner")
+        report.reasoner = run_reasoner_checks(parsed.graph)
         for prefix, uri in parsed.namespaces.items():
             report.namespaces.append(
                 NamespaceReport(prefix=prefix, uri=uri, resolution=_skip_check(prefix, uri))
@@ -217,14 +217,59 @@ async def run_full_validation(
         phase("done")
         return report, mermaid
 
-    phase("namespaces")
-
     # Only resolve and report namespaces that have subject-position terms
     active_ns = {pfx: uri for pfx, uri in parsed.namespaces.items()
                  if parsed.terms_by_namespace.get(pfx)}
-    own_ns = ontology_namespaces(parsed.graph)
 
-    ns_checks = await resolve_all_namespaces(active_ns, cache, timeout=timeout)
+    if not OVERLAP_FETCHES:
+        phase("imports")
+        report.imports = await check_import_targets(
+            declared_imports(parsed.graph), cache, timeout=timeout
+        )
+        phase("checks")
+        run_local_checks(parsed, report)
+        imported_terms, broken_imports = _imported_definitions(parsed.graph, cache)
+        report.internal_terms = check_internal_terms(
+            parsed.graph, imported_terms, broken_imports, [],
+        )
+        phase("reasoner")
+        report.reasoner = run_reasoner_checks(parsed.graph)
+        phase("namespaces")
+        ns_checks = await resolve_all_namespaces(active_ns, cache, timeout=timeout)
+    else:
+        declared = declared_imports(parsed.graph)
+        imported = set(declared)
+        shared_ns = {pfx: uri for pfx, uri in active_ns.items() if uri in imported}
+        separate_ns = {pfx: uri for pfx, uri in active_ns.items() if pfx not in shared_ns}
+        phase("imports")
+        fetching_imports = asyncio.create_task(
+            check_import_targets(declared, cache, timeout=timeout)
+        )
+        fetching_namespaces = asyncio.create_task(
+            resolve_all_namespaces(separate_ns, cache, timeout=timeout)
+        )
+        try:
+            phase("checks")
+            await asyncio.to_thread(run_local_checks, parsed, report)
+            report.imports = await fetching_imports
+            imported_terms, broken_imports = _imported_definitions(parsed.graph, cache)
+            report.internal_terms = check_internal_terms(
+                parsed.graph, imported_terms, broken_imports, [],
+            )
+            phase("reasoner")
+            report.reasoner = await asyncio.to_thread(run_reasoner_checks, parsed.graph)
+            phase("namespaces")
+            ns_checks = await fetching_namespaces
+            if shared_ns:
+                ns_checks += await resolve_all_namespaces(shared_ns, cache, timeout=timeout)
+        except BaseException:
+            fetching_imports.cancel()
+            fetching_namespaces.cancel()
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(fetching_imports, fetching_namespaces, return_exceptions=True)
+            raise
+
+    own_ns = ontology_namespaces(parsed.graph)
     ns_check_map = {c.uri: c for c in ns_checks}
 
     # Skip the ontology's own namespace: its terms are already covered by the

@@ -20,12 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pyshacl import validate
-from rdflib import Graph
+from rdflib import Graph, URIRef
 from rdflib.namespace import Namespace, RDF
 from rdflib.plugins.sparql import prepareQuery
 
 from askwol.models import Status
 from askwol.severity import Severity
+from askwol.shape_targets import SELECTORS
 SH = Namespace("http://www.w3.org/ns/shacl#")
 
 @functools.lru_cache(maxsize=256)
@@ -47,6 +48,47 @@ class _CachedQueryGraph(Graph):
         return super().query(
             query_object, processor, result, initNs, initBindings, use_store_provided, **kwargs,
         )
+
+
+TARGET_PREDICATES = (
+    SH.target,
+    SH.targetNode,
+    SH.targetClass,
+    SH.targetSubjectsOf,
+    SH.targetObjectsOf,
+)
+
+
+def _has_targets(shapes_graph: Graph) -> bool:
+    """Whether any shape in the graph still has nodes to validate."""
+    return any(
+        next(shapes_graph.subjects(predicate, None), None) is not None
+        for predicate in TARGET_PREDICATES
+    )
+
+
+def _targeted_shapes(shapes_file: str, data_graph: Graph) -> Graph:
+    """Shapes graph with every Python-selected target replaced by the nodes it selects here."""
+    shapes_graph = _load_shapes_graph(shapes_file)
+    selectors = {
+        URIRef(target): selector
+        for target, selector in SELECTORS.items()
+        if (URIRef(target), RDF.type, SH.SPARQLTarget) in shapes_graph
+    }
+    if not selectors:
+        return shapes_graph
+    targeted = Graph()
+    for prefix, namespace in shapes_graph.namespaces():
+        targeted.bind(prefix, namespace)
+    for triple in shapes_graph:
+        targeted.add(triple)
+    for target, selector in selectors.items():
+        nodes = selector(data_graph)
+        for shape in list(targeted.subjects(SH.target, target)):
+            targeted.remove((shape, SH.target, target))
+            for node in nodes:
+                targeted.add((shape, SH.targetNode, node))
+    return targeted
 
 
 def _validation_graph(data_graph: Graph) -> _CachedQueryGraph:
@@ -131,7 +173,11 @@ def run_shapes(data_graph: Graph, shapes_file: str) -> list[ShaclResult]:
     if cache is not None and cache_key in cache:
         return list(cache[cache_key])
 
-    shapes_graph = _load_shapes_graph(shapes_file)
+    shapes_graph = _targeted_shapes(shapes_file, data_graph)
+    if not _has_targets(shapes_graph):
+        if cache is not None:
+            cache[cache_key] = []
+        return []
 
     _conforms, results_graph, _text = validate(
         _validation_graph(data_graph),

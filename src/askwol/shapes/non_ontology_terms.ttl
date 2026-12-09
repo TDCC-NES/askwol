@@ -13,7 +13,21 @@
 # accidental instance data left in a schema file.
 <https://w3id.org/askwol/shapes/NonOntologyTermsShape>
     a sh:NodeShape ;
-    sh:target [
+    sh:target <https://w3id.org/askwol/shapes/NonOntologyConceptTarget> ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:name "ConceptInSchema" ;
+        sh:severity sh:Info ;
+        sh:message "A skos:Concept defined in the ontology's own namespace. Concepts belong in a separate SKOS concept scheme, not mixed into the schema file." ;
+        sh:select """
+            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+            SELECT $this WHERE {
+                $this a skos:Concept .
+            }
+        """ ;
+    ] .
+
+<https://w3id.org/askwol/shapes/NonOntologyConceptTarget>
         a sh:SPARQLTarget ;
         sh:select """
             PREFIX owl: <http://www.w3.org/2002/07/owl#>
@@ -30,17 +44,4 @@
                     STRSTARTS(STR(?this), CONCAT(?ontologyNs, "/"))
                 )
             }
-        """ ;
-    ] ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:name "ConceptInSchema" ;
-        sh:severity sh:Info ;
-        sh:message "A skos:Concept defined in the ontology's own namespace. Concepts belong in a separate SKOS concept scheme, not mixed into the schema file." ;
-        sh:select """
-            PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
-            SELECT $this WHERE {
-                $this a skos:Concept .
-            }
-        """ ;
-    ] .
+        """ .
