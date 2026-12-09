@@ -20,6 +20,7 @@ SHAPES_FILES = (
 OBO_STYLE = """
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 @prefix obo: <http://purl.obolibrary.org/obo/> .
 
 <http://purl.obolibrary.org/obo/test.owl> a owl:Ontology .
@@ -29,6 +30,8 @@ obo:TEST_0000001 a owl:Class ;
 
 obo:TEST_0000002 a owl:ObjectProperty ;
     rdfs:label "has outcome" .
+
+obo:TEST_0000003 a skos:Concept .
 """
 
 NO_ONTOLOGY = """
@@ -40,6 +43,10 @@ ex:Solvent a skos:Concept ;
     skos:prefLabel "Solvent" .
 
 ex:Thing a owl:Class .
+
+<http://wikiba.se/ontology#Example> a owl:Class .
+owl:exampleObjectProperty a owl:ObjectProperty .
+owl:exampleDatatypeProperty a owl:DatatypeProperty .
 """
 
 
@@ -74,6 +81,14 @@ def test_each_selector_matches_the_shape_it_replaces(shapes_file, ontology):
     for target, select in targets.items():
         selected = SELECTORS[str(target)](data_graph)
         assert selected == _asked_of_sparql(data_graph, select), target
+
+
+@pytest.mark.parametrize("data", [OBO_STYLE, NO_ONTOLOGY], ids=["obo", "no-ontology"])
+@pytest.mark.parametrize("shapes_file", SHAPES_FILES)
+def test_selectors_keep_existing_namespace_rules(shapes_file, data):
+    graph = Graph().parse(data=data, format="turtle")
+    for target, select in _sparql_targets(shapes_file).items():
+        assert SELECTORS[str(target)](graph) == _asked_of_sparql(graph, select), target
 
 
 def test_an_obo_document_selects_its_own_terms():

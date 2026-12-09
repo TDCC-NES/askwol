@@ -13,6 +13,7 @@ services:
       - PYTHONUNBUFFERED=1
       # Path for the usage-tracking SQLite DB (persisted via the volume below).
       - ASKWOL_USAGE_DB=/data/usage.db
+      - ASKWOL_CACHE_DIR=/data/cache
       # Set this to a long random string to enable the /stats dashboard.
       # Run `openssl rand -hex 32`, then paste the value into .env:
       # ASKWOL_STATS_TOKEN=YOUR_GENERATED_TOKEN
@@ -35,7 +36,7 @@ services:
       # - ASKWOL_MAX_NAMESPACES=500
       # - ASKWOL_MAX_IMPORTS=200
     volumes:
-      # Persist usage.db across container restarts/rebuilds.
+      # Persist usage.db and the cache across container restarts/rebuilds.
       # The :z suffix supplies a shared SELinux label (Redhat/Fedora).
       # The directory must also be writable by the container's UID 1000.
       - ./data:/data:z

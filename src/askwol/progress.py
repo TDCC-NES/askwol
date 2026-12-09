@@ -47,6 +47,9 @@ LABELS = {
     "namespaces": "Checking namespaces and external terms",
 }
 
+UNIT_WRITE_INTERVAL = 0.25
+MAX_ITEM_LENGTH = 80
+
 # A finished job stays visible briefly so a poll that lands while the report
 # is still being sent reads "finishing" instead of "no such job".
 FINISHED_TTL_SECONDS = 5.0
@@ -61,6 +64,10 @@ class Job:
     key: tuple[str, str]
     steps: tuple[str, ...]
     phase: str | None
+    done: int = 0
+    total: int = 0
+    item: str = ""
+    units_written_at: float = 0.0
     finished_at: float | None = None
     owner: str = ""  # identifies this request's row in the shared store
     store_key: str | None = None  # hashed key of that row, None if there is no store
@@ -133,15 +140,88 @@ def report(phase: str) -> None:
     job = current.get()
     if job is not None and phase in job.steps:
         job.phase = phase
+        job.done = 0
+        job.total = 0
+        job.item = ""
+        job.units_written_at = 0.0
         if job.store_key:
             usage.progress_set_phase(job.store_key, job.owner, phase, time.time())
 
 
-def _describe(steps: tuple[str, ...], phase: str | None, finished: bool) -> dict[str, object]:
+def report_units(done: int, total: int, item: str = "") -> None:
+    """Record how far the current step has got, writing to the shared store at intervals."""
+    job = current.get()
+    if job is None or total <= 0:
+        return
+    job.total = total
+    job.done = max(0, min(done, total))
+    job.item = item[:MAX_ITEM_LENGTH]
+    if not job.store_key:
+        return
+    now = time.monotonic()
+    if (
+        job.units_written_at == 0.0
+        or job.done >= job.total
+        or now - job.units_written_at >= UNIT_WRITE_INTERVAL
+    ):
+        job.units_written_at = now
+        usage.progress_set_units(
+            job.store_key, job.owner, job.done, job.total, job.item, time.time()
+        )
+
+
+def report_queued(position: int, *, job: Job | None = None) -> None:
+    """Report a job's position in the validation queue."""
+    target = current.get() if job is None else job
+    if target is None or position < 1:
+        return
+    phase = f"queued:{position}"
+    if target.phase == phase:
+        return
+    target.phase = phase
+    if target.store_key:
+        usage.progress_set_phase(target.store_key, target.owner, phase, time.time())
+
+
+def _queued_position(phase: str | None) -> int | None:
+    if not phase or not phase.startswith("queued:"):
+        return None
+    try:
+        position = int(phase.split(":", 1)[1])
+    except ValueError:
+        return None
+    return position if position >= 1 else None
+
+
+def _describe(
+    steps: tuple[str, ...],
+    phase: str | None,
+    finished: bool,
+    done: int = 0,
+    total: int = 0,
+    item: str = "",
+) -> dict[str, object]:
     if finished:
         return {"state": "finishing", "steps": len(steps)}
+    position = _queued_position(phase)
+    if position is not None:
+        return {
+            "state": "queued",
+            "position": position,
+            "steps": len(steps),
+            "label": f"Queued (position {position}): waiting for a free validation slot",
+        }
     step = steps.index(phase) + 1 if phase in steps else 1
-    return {"state": "running", "step": step, "steps": len(steps), "label": LABELS.get(steps[step - 1], "")}
+    snapshot: dict[str, object] = {
+        "state": "running", "step": step, "steps": len(steps),
+        "label": LABELS.get(steps[step - 1], ""),
+    }
+    if total > 0:
+        snapshot["done"] = done
+        snapshot["total"] = total
+        if item:
+            snapshot["item"] = item
+    return snapshot
 
 
 def snapshot(client_ip: str | None, source: str | None) -> dict[str, object]:
@@ -155,7 +235,9 @@ def snapshot(client_ip: str | None, source: str | None) -> dict[str, object]:
         _prune(time.monotonic())
         job = _latest.get(key)
     if job is not None:
-        return _describe(job.steps, job.phase, job.finished_at is not None)
+        return _describe(
+            job.steps, job.phase, job.finished_at is not None, job.done, job.total, job.item,
+        )
 
     store_key = usage.progress_key(*key)
     row = usage.progress_get(store_key) if store_key else None
@@ -164,4 +246,7 @@ def snapshot(client_ip: str | None, source: str | None) -> dict[str, object]:
     finished_at = row["finished_at"]
     if finished_at is not None and time.time() - finished_at > FINISHED_TTL_SECONDS:
         return {"state": "waiting"}
-    return _describe(tuple(row["steps"].split(",")), row["phase"], finished_at is not None)
+    return _describe(
+        tuple(row["steps"].split(",")), row["phase"], finished_at is not None,
+        row["done"] or 0, row["total"] or 0, row["item"] or "",
+    )

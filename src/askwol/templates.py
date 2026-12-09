@@ -20,6 +20,7 @@ from askwol.checks import (
     GUIDE_CHECK_NUMBERS,
     render_checks_api_description,
 )
+from askwol.example_ontologies import EXAMPLE_ONTOLOGIES, SAMPLE_LABEL, SAMPLE_URL_PATH
 
 __all__ = [
     "CHECKS",
@@ -169,9 +170,11 @@ UPLOAD_HTML = """<!DOCTYPE html>
   .progress--steps > span { position: relative; flex: 1; overflow: hidden; background: #dfe8e2; border-radius: 999px; }
   .progress--steps > span.done { background: var(--accent); }
   .progress--steps > span.current::after { content: ""; position: absolute; top: 0; bottom: 0; left: -35%; width: 35%; background: var(--accent); border-radius: 999px; animation: progress-slide 1.4s ease-in-out infinite; }
+  .progress--steps > span.current.counted::after { left: 0; width: calc(var(--filled, 0) * 100%); animation: none; transition: width 0.4s ease-out; }
   /* After the step rules above so it wins at equal specificity. */
   @media (prefers-reduced-motion: reduce) {
     .progress--steps > span.current::after { left: 0; width: 100%; animation: progress-pulse 2s ease-in-out infinite; }
+    .progress--steps > span.current.counted::after { width: calc(var(--filled, 0) * 100%); animation: none; transition: none; }
   }
 
   .about { margin-top: 2.5em; padding-top: 1.5em; border-top: 1px solid var(--border); color: #4b5563; font-size: 0.95em; }
@@ -209,13 +212,7 @@ UPLOAD_HTML = """<!DOCTYPE html>
       <input type="url" id="url-input" name="url" placeholder="https://example.org/ontology.ttl" required>
       <div class="examples" role="group" aria-labelledby="examples-label">
         <span id="examples-label">Examples</span>
-        <button type="button" class="example" data-url="http://xmlns.com/foaf/spec/index.rdf">FOAF</button>
-        <button type="button" class="example" data-url="https://www.w3.org/ns/prov.ttl">PROV-O</button>
-        <button type="button" class="example" data-url="https://www.w3.org/2006/time">Time</button>
-        <button type="button" class="example" data-url="https://raw.githubusercontent.com/opengeospatial/geosemantics-semantic-resources/refs/heads/main/resources/geosparql-swg/geosparql-1.1/ontologies/geo.ttl">GeoSPARQL</button>
-        <button type="button" class="example" data-url="https://www.w3.org/TR/owl-guide/wine.rdf">Wine</button>
-        <button type="button" class="example" data-url="https://cidoc-crm.org/rdfs/7.1.3/CIDOC_CRM_v7.1.3.rdfs">CIDOC CRM</button>
-        <button type="button" class="example" data-url="https://lod-4tu.tudelft.nl/ontologies/sample.ttl">sample ontology</button>
+        <!--EXAMPLES-->
       </div>
     </div>
 
@@ -273,7 +270,10 @@ UPLOAD_HTML = """<!DOCTYPE html>
     });
     document.querySelectorAll('.example[data-url]').forEach(function(btn) {
       btn.addEventListener('click', function() {
-        urlInput.value = btn.dataset.url;
+        var target = btn.dataset.url;
+        urlInput.value = /^[a-z][a-z0-9+.-]*:/i.test(target)
+          ? target
+          : new URL(target, location.href).href;
         urlInput.focus();
       });
     });
@@ -308,6 +308,8 @@ UPLOAD_HTML = """<!DOCTYPE html>
         [60, 'Still working. This one is taking longer than usual. Wol will stop and tell you if it takes too long.']
       ];
 
+      const QUEUED_HINT = 'Wol is busy with other ontologies right now. Your check will start automatically as soon as a slot opens.';
+
       let busy = false;
       let startedAt = 0;
       let timer = null;
@@ -315,6 +317,7 @@ UPLOAD_HTML = """<!DOCTYPE html>
       let pollRun = 0;
       let source = '';
       let steps = null;  // latest step info from the server, or null if none yet
+      let queued = null; // latest queue info from the server
 
       function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 
@@ -327,7 +330,19 @@ UPLOAD_HTML = """<!DOCTYPE html>
 
       function tick() {
         elapsedEl.textContent = Math.floor((Date.now() - startedAt) / 1000) + ' s';
-        if (steps) setText(hintEl, expectation()); else setText(statusEl, expectation());
+        if (steps) setText(hintEl, expectation());
+        else if (!queued) setText(statusEl, expectation());
+      }
+
+      function renderQueued() {
+        barEl.classList.remove('progress--steps');
+        barEl.textContent = '';
+        ['aria-valuemin', 'aria-valuemax', 'aria-valuenow'].forEach(function(a) { barEl.removeAttribute(a); });
+        const text = queued.label || 'Queued: waiting for a free validation slot';
+        barEl.setAttribute('aria-valuetext', text);
+        setText(statusEl, text);
+        setText(hintEl, QUEUED_HINT);
+        tick();
       }
 
       // The server reports which pipeline step the job is in; show one
@@ -340,15 +355,28 @@ UPLOAD_HTML = """<!DOCTYPE html>
           for (let i = 0; i < steps.total; i++) barEl.appendChild(document.createElement('span'));
         }
         const done = steps.finishing ? steps.total : steps.step - 1;
+        const count = steps.units;
+        const hasCount = count !== null && count !== undefined && count.total > 0;
+        const counted = hasCount && count.done > 0;
+        const filled = counted ? Math.min(1, count.done / count.total) : 0;
         Array.prototype.forEach.call(barEl.children, function(seg, i) {
           seg.className = i < done ? 'done' : (i === done ? 'current' : '');
+          if (i === done && counted) {
+            seg.classList.add('counted');
+            seg.style.setProperty('--filled', String(filled));
+          } else {
+            seg.classList.remove('counted');
+            seg.style.removeProperty('--filled');
+          }
         });
-        const text = steps.finishing
+        let text = steps.finishing
           ? 'Almost done: preparing your report'
           : 'Step ' + steps.step + ' of ' + steps.total + ': ' + steps.label;
+        if (!steps.finishing && hasCount && count.done < count.total) text += ', ' + count.done + ' of ' + count.total;
+        if (!steps.finishing && count && count.item) text += ', ' + count.item;
         barEl.setAttribute('aria-valuemin', '0');
         barEl.setAttribute('aria-valuemax', String(steps.total));
-        barEl.setAttribute('aria-valuenow', String(done));
+        barEl.setAttribute('aria-valuenow', (done + filled).toFixed(2));
         barEl.setAttribute('aria-valuetext', text);
         setText(statusEl, text);
         tick();
@@ -356,6 +384,7 @@ UPLOAD_HTML = """<!DOCTYPE html>
 
       function clearSteps() {
         steps = null;
+        queued = null;
         barEl.classList.remove('progress--steps');
         barEl.textContent = '';
         ['aria-valuemin', 'aria-valuemax', 'aria-valuenow', 'aria-valuetext'].forEach(function(a) { barEl.removeAttribute(a); });
@@ -371,10 +400,24 @@ UPLOAD_HTML = """<!DOCTYPE html>
           .then(function(r) { return r.ok ? r.json() : null; })
           .then(function(p) {
             if (!p || !busy || run !== pollRun) return;
-            if (p.state === 'running') steps = { step: p.step, total: p.steps, label: p.label, finishing: false };
-            else if (p.state === 'finishing') steps = { step: p.steps, total: p.steps, label: '', finishing: true };
-            else return;  // not started on the server yet: keep what is shown
-            renderSteps();
+            if (p.state === 'queued') {
+              steps = null;
+              queued = { position: p.position, label: p.label };
+              renderQueued();
+            } else if (p.state === 'running') {
+              queued = null;
+              steps = {
+                step: p.step, total: p.steps, label: p.label, finishing: false,
+                units: p.total > 0
+                  ? { done: p.done, total: p.total, item: p.item || '' }
+                  : null
+              };
+              renderSteps();
+            } else if (p.state === 'finishing') {
+              queued = null;
+              steps = { step: p.steps, total: p.steps, label: '', finishing: true };
+              renderSteps();
+            } else return;  // not started yet: keep what is shown
           })
           .catch(function() {})
           .then(function() {
@@ -1217,9 +1260,8 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   <a href="https://www.w3.org/TR/owl2-direct-semantics/" target="_blank" rel="noopener">OWL 2 Direct Semantics</a>
   formally defines when an ontology is consistent and when a class is
   satisfiable; a reasoner can derive consequences from your axioms and
-  detect contradictions you didn&rsquo;t intend. askwol displays a summary
-  and two types of logical finding in the
-  <strong>Reasoner checks</strong> section of the report:</p>
+  detect contradictions you didn&rsquo;t intend. askwol displays selected
+  logical findings in the <strong>Reasoner checks</strong> section of the report.</p>
   <ul>
     <li><strong>Logical findings</strong>: a summary of the selected
     contradiction and class-satisfiability checks. Passing these checks
@@ -1242,10 +1284,10 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   <p>Each inconsistent individual and each unsatisfiable class is reported
   as an <strong>error</strong>.</p>
   <div class="tip"><span class="tag practice">TDCC guideline</span> askwol
-  runs a lightweight
-  <a href="https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs_using_Rules" target="_blank" rel="noopener">OWL RL/RDF</a>
-  reasoner on the <strong>current ontology only</strong>; it does
-  <em>not</em> follow <code>owl:imports</code>. This is an implementation
+  uses <a href="https://github.com/gtfierro/reasonable" target="_blank" rel="noopener">Reasonable</a> for selected
+  <a href="https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs_using_Rules" target="_blank" rel="noopener">OWL 2 RL</a>
+  checks on the <strong>submitted ontology</strong>. It does <em>not</em>
+  follow <code>owl:imports</code>. This is an implementation
   tradeoff, not a spec requirement. The results cover selected class
   membership and named-class satisfiability patterns, not all logical
   contradictions. RDF-based rules can differ from OWL Direct Semantics for
@@ -1348,7 +1390,7 @@ GUIDE_SECTIONS: list[dict[str, str]] = [
   negotiation, or through an HTTP redirect.</p>
   <div class="tip">Keep the <strong>namespace IRI</strong> and the
   <strong>document URL</strong> consistent. In the
-  <a href="https://lod-4tu.tudelft.nl/ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>,
+  <a href="ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>,
   terms live under <code>https://lod-4tu.tudelft.nl/dataset#</code>, and
   dereferencing <code>https://lod-4tu.tudelft.nl/dataset</code> (no fragment)
   returns the ontology itself, directly or via redirect.</div>
@@ -1469,6 +1511,17 @@ def _render_checks_overview() -> str:
     return "\n".join(parts)
 
 
+def _render_examples() -> str:
+    """Example buttons under the URL field."""
+    examples = [*EXAMPLE_ONTOLOGIES, (SAMPLE_LABEL, SAMPLE_URL_PATH)]
+    return "\n".join(
+        f'        <button type="button" class="example" '
+        f'data-url="{escape(url, quote=True)}">{escape(label)}</button>'
+        for label, url in examples
+    )
+
+
+UPLOAD_HTML = UPLOAD_HTML.replace("<!--EXAMPLES-->", _render_examples())
 UPLOAD_HTML = UPLOAD_HTML.replace("<!--CHECKS_OVERVIEW-->", _render_checks_overview())
 UPLOAD_HTML = UPLOAD_HTML.replace("<!--ICONS-->", PAGE_ICON_LINKS)
 
@@ -1658,7 +1711,7 @@ GUIDE_HTML = f"""<!DOCTYPE html>
   </div>
 
   <div class="tip">Want a worked example? The
-  <a href="https://lod-4tu.tudelft.nl/ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>
+  <a href="ontologies/sample.ttl" target="_blank" rel="noopener">askwol sample ontology</a>
   illustrates the publishing conventions below. Load it from the
   <a href="./">home page</a> (the <strong>sample ontology</strong> button) to view its report.</div>
 

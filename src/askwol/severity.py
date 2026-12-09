@@ -62,6 +62,8 @@ class Rule(str, Enum):
     LANG_TAG_MISSING = "language-tags.missing"
     INCONSISTENT_INDIVIDUAL = "reasoner.inconsistent-individual"
     UNSATISFIABLE_CLASS = "reasoner.unsatisfiable-class"
+    KEY_COLLISION = "reasoner.key-collision"
+    CARDINALITY_CONTRADICTION = "reasoner.cardinality-contradiction"
 
     @property
     def check(self) -> str:
@@ -99,6 +101,8 @@ RULE_SEVERITY: dict[Rule, Severity] = {
     Rule.LANG_TAG_MISSING: _R,
     Rule.INCONSISTENT_INDIVIDUAL: _E,
     Rule.UNSATISFIABLE_CLASS: _E,
+    Rule.KEY_COLLISION: _E,
+    Rule.CARDINALITY_CONTRADICTION: _E,
 }
 
 

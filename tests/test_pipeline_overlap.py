@@ -84,29 +84,42 @@ def _count_threads(monkeypatch) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_local_checks_run_while_the_imports_are_still_in_flight(monkeypatch, broken_cache):
-    started = threading.Event()
+    finished = threading.Event()
     waited: list[bool] = []
+    phases: list[str] = []
+    counts: list[tuple[str, int, int]] = []
     real_checks = pipeline.run_local_checks
     real_imports = pipeline.check_import_targets
 
-    def marked_checks(parsed, report):
-        started.set()
-        real_checks(parsed, report)
+    def marked_checks(parsed, report, units):
+        done = real_checks(parsed, report, units)
+        finished.set()
+        return done
 
     async def gated_imports(*args, **kwargs):
-        waited.append(await asyncio.to_thread(started.wait, 5.0))
+        waited.append(await asyncio.to_thread(finished.wait, 5.0))
         return await real_imports(*args, **kwargs)
+
+    def report_units(done, total, _item):
+        counts.append((phases[-1], done, total))
 
     monkeypatch.setattr(pipeline, "run_local_checks", marked_checks)
     monkeypatch.setattr(pipeline, "check_import_targets", gated_imports)
 
     report, _ = await run_full_validation(
-        BROKEN, include_mermaid=False, cache=broken_cache,
+        BROKEN, include_mermaid=False, cache=broken_cache, phase=phases.append, units=report_units,
     )
 
     assert waited == [True]
     assert report.imports is not None
     assert report.lang_tags is not None
+    assert phases == ["parsing", "imports", "checks", "reasoner", "namespaces", "done"]
+    assert [count for count in counts if count[0] == "imports"] == [
+        ("imports", 0, 1), ("imports", 1, 1),
+    ]
+    checks = [count for count in counts if count[0] == "checks"]
+    assert all(total == 11 for _, _, total in checks)
+    assert checks[-1] == ("checks", 11, 11)
 
 
 @pytest.mark.asyncio
@@ -119,9 +132,9 @@ async def test_switching_the_overlap_off_fetches_before_checking_and_uses_no_thr
     real_checks = pipeline.run_local_checks
     real_imports = pipeline.check_import_targets
 
-    def logged_checks(parsed, report):
+    def logged_checks(parsed, report, units):
         order.append("checks")
-        real_checks(parsed, report)
+        return real_checks(parsed, report, units)
 
     async def logged_imports(*args, **kwargs):
         result = await real_imports(*args, **kwargs)
@@ -169,7 +182,7 @@ async def test_a_failing_check_cancels_the_fetches_it_started(monkeypatch, broke
 
         return fetch
 
-    def failing_checks(parsed, report):
+    def failing_checks(parsed, report, _units):
         assert fetching.acquire(timeout=5.0)
         assert fetching.acquire(timeout=5.0)
         raise RuntimeError("check failed")

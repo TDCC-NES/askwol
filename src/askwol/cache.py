@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from rdflib import Graph
 
+from askwol import resolution_cache
 from askwol.models import NamespaceCheck, Status
 
 
@@ -24,17 +25,32 @@ class OntologyCache:
     Entries expire after `ttl` seconds (default: 1 hour).
     """
 
-    def __init__(self, ttl: float = 3600.0) -> None:
+    def __init__(self, ttl: float = 3600.0, *, persist: bool = False) -> None:
         self._ttl = ttl
+        self._persist = persist
         self._store: dict[str, _CacheEntry] = {}
 
     def _get_entry(self, uri: str) -> _CacheEntry | None:
         entry = self._store.get(uri)
-        if entry is None:
-            return None
-        if time.monotonic() - entry.fetched_at > self._ttl:
+        if entry is not None and time.monotonic() - entry.fetched_at > self._ttl:
             del self._store[uri]
+            entry = None
+        if entry is None:
+            return self._from_disk(uri)
+        return entry
+
+    def _from_disk(self, uri: str) -> _CacheEntry | None:
+        if not self._persist:
             return None
+        found = resolution_cache.load(uri)
+        if found is None:
+            return None
+        resolution, graph = found
+        entry = _CacheEntry(
+            graph=graph, fetched_at=time.monotonic(),
+            error=resolution.error, resolution=resolution,
+        )
+        self._store[uri] = entry
         return entry
 
     def get(self, uri: str) -> Graph | None:
@@ -74,6 +90,8 @@ class OntologyCache:
             error=error if error is not None else resolution.error if resolution is not None else None,
             resolution=resolution.model_copy() if resolution is not None else None,
         )
+        if self._persist and resolution is not None:
+            resolution_cache.store(uri, resolution, graph)
 
     def clear(self) -> None:
         self._store.clear()

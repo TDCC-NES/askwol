@@ -96,7 +96,7 @@ def _obo_term_namespace(graph: Graph, ontology_iri: str) -> str | None:
     return None
 
 
-def ontology_namespaces(graph: Graph) -> set[str]:
+def ontology_namespaces(graph: Graph, *, include_obo: bool = True) -> set[str]:
     """Infer conservative, separator-bounded term namespaces from ontology IRIs.
 
     Preserve an existing fragment or trailing slash namespace; otherwise try
@@ -116,9 +116,10 @@ def ontology_namespaces(graph: Graph) -> set[str]:
             namespaces.add(uri)
         else:
             namespaces.update((uri + "#", uri + "/"))
-        obo = _obo_term_namespace(graph, uri)
-        if obo:
-            namespaces.add(obo)
+        if include_obo:
+            obo = _obo_term_namespace(graph, uri)
+            if obo:
+                namespaces.add(obo)
     return namespaces
 
 

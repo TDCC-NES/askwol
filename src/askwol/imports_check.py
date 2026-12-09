@@ -8,11 +8,18 @@ fetched over HTTP and parsed as RDF, exactly like the namespace check.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from rdflib import OWL, Graph, URIRef
 
 from askwol.cache import OntologyCache
 from askwol.models import ImportsCheck, ImportsReport, NamespaceCheck, Status
-from askwol.resolver import DEFAULT_TIMEOUT, resolve_all_namespaces
+from askwol.resolver import (
+    DEFAULT_TIMEOUT,
+    NOT_HTTP_IMPORT,
+    is_http_iri,
+    resolve_all_namespaces,
+)
 
 
 def declared_imports(graph: Graph) -> list[str]:
@@ -40,27 +47,45 @@ def skipped_imports(graph: Graph) -> ImportsReport:
     return ImportsReport(status=Status.SKIP if checks else Status.OK, checks=checks)
 
 
+def _not_retrievable(iri: str) -> NamespaceCheck:
+    return NamespaceCheck(prefix=iri, uri=iri, status=Status.FAIL, error=NOT_HTTP_IMPORT)
+
+
 async def check_imports(
     graph: Graph,
     cache: OntologyCache,
     timeout: float = DEFAULT_TIMEOUT,
+    *,
+    on_resolved: Callable[[str, str], None] | None = None,
 ) -> ImportsReport:
     """Resolve every declared owl:imports target and report broken ones."""
-    return await check_import_targets(declared_imports(graph), cache, timeout=timeout)
+    return await check_import_targets(
+        declared_imports(graph), cache, timeout=timeout, on_resolved=on_resolved,
+    )
 
 
 async def check_import_targets(
     declared: list[str],
     cache: OntologyCache,
     timeout: float = DEFAULT_TIMEOUT,
+    on_resolved: Callable[[str, str], None] | None = None,
 ) -> ImportsReport:
-    """Resolve owl:imports targets read from the graph beforehand, and report broken ones."""
+    """Imports report for targets already read off graph."""
     if not declared:
         return ImportsReport(status=Status.OK, checks=[])
 
-    resolutions = await resolve_all_namespaces(
-        {iri: iri for iri in declared}, cache, timeout=timeout, use_known_terms=False,
-    )
+    retrievable: list[str] = []
+    for iri in declared:
+        if is_http_iri(iri):
+            retrievable.append(iri)
+        elif on_resolved is not None:
+            on_resolved(iri, iri)
+    resolutions: list[NamespaceCheck] = []
+    if retrievable:
+        resolutions = await resolve_all_namespaces(
+            {iri: iri for iri in retrievable}, cache, timeout=timeout,
+            use_known_terms=False, on_resolved=on_resolved,
+        )
     for resolution in resolutions:
         if resolution.status in (Status.OK, Status.WARN) and resolution.is_valid_rdf is not True:
             resolution.status = Status.FAIL
@@ -71,7 +96,11 @@ async def check_import_targets(
                 " For owl:imports, confirm that the declared import URL serves RDF "
                 "directly, by content negotiation, or by an HTTP redirect."
             )
-    checks = [ImportsCheck(iri=r.uri, resolution=r) for r in resolutions]
+    resolved = {r.uri: r for r in resolutions}
+    checks = [
+        ImportsCheck(iri=iri, resolution=resolved.get(iri) or _not_retrievable(iri))
+        for iri in declared
+    ]
     statuses = {c.resolution.status for c in checks}
     status = Status.FAIL if Status.FAIL in statuses else Status.WARN if Status.WARN in statuses else Status.OK
     return ImportsReport(status=status, checks=checks)

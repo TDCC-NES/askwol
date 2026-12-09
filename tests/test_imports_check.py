@@ -8,9 +8,9 @@ from rdflib.namespace import OWL, RDF
 
 from askwol import network
 from askwol.cache import OntologyCache
-from askwol.imports_check import check_imports
+from askwol.imports_check import check_import_targets, check_imports
 from askwol.models import Status
-from askwol.resolver import resolve_namespace
+from askwol.resolver import NOT_HTTP_IMPORT, resolve_namespace
 from askwol.severity import Rule
 
 ONT = URIRef("https://example.org/ont")
@@ -247,3 +247,36 @@ async def test_import_with_malformed_url_reports_failure(malformed_redirect):
     assert report.status == Status.FAIL
     assert report.broken[0].resolution.error.startswith("Invalid document URL")
     assert report.findings()[0].rule == Rule.IMPORT_UNRESOLVED
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_import_that_is_not_an_http_iri_is_broken():
+    g = Graph()
+    g.add((ONT, RDF.type, OWL.Ontology))
+    g.add((ONT, OWL.imports, URIRef("urn:absurd:thing")))
+
+    report = await check_imports(g, OntologyCache())
+
+    assert report.status == Status.FAIL
+    assert [c.iri for c in report.checks] == ["urn:absurd:thing"]
+    assert report.checks[0].resolution.status == Status.FAIL
+    assert report.checks[0].resolution.error == NOT_HTTP_IMPORT
+    assert respx.calls.call_count == 0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_imports_keep_their_declared_order_when_one_cannot_be_retrieved():
+    respx.get("http://example.org/imported#").mock(
+        return_value=httpx.Response(
+            200, content=SAMPLE_TURTLE, headers={"content-type": "text/turtle"},
+        )
+    )
+    declared = ["urn:absurd:thing", "http://example.org/imported#"]
+
+    report = await check_import_targets(declared, OntologyCache())
+
+    assert [c.iri for c in report.checks] == declared
+    assert report.checks[0].resolution.error == NOT_HTTP_IMPORT
+    assert report.checks[1].resolution.status == Status.OK

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from rdflib import Graph, URIRef
 from rdflib.namespace import OWL, RDF, RDFS, SKOS
 
-from askwol.iri_utils import is_external, ontology_namespaces
+from askwol.iri_utils import EXTERNAL_NAMESPACES, ontology_namespaces
 
 CLASS_TYPES = (OWL.Class, RDFS.Class)
 
@@ -25,6 +25,11 @@ PROPERTY_TYPES = (
     OWL.IrreflexiveProperty,
 )
 
+# The standalone SHACL targets include Wikibase when there is no declared ontology.
+EXTERNAL_SHAPE_NAMESPACES = tuple(
+    ns for ns in EXTERNAL_NAMESPACES if ns != "http://wikiba.se/ontology#"
+)
+
 
 def _typed(graph: Graph, types: Iterable[URIRef]) -> set[URIRef]:
     """Every IRI the graph types as one of these."""
@@ -36,17 +41,29 @@ def _typed(graph: Graph, types: Iterable[URIRef]) -> set[URIRef]:
     }
 
 
-def _own(graph: Graph, nodes: set[URIRef]) -> set[URIRef]:
-    """Nodes in the document's own term namespaces, or every non-external node when it declares no ontology."""
-    namespaces = ontology_namespaces(graph)
+def _in_namespaces(nodes: set[URIRef], namespaces: set[str]) -> set[URIRef]:
+    return {node for node in nodes if any(str(node).startswith(ns) for ns in namespaces)}
+
+
+def _own(
+    graph: Graph,
+    nodes: set[URIRef],
+    *,
+    include_obo: bool = False,
+    exclude_external: bool = True,
+) -> set[URIRef]:
+    """Select own terms, with the shape's fallback for documents without an ontology IRI."""
+    namespaces = ontology_namespaces(graph, include_obo=include_obo)
     if namespaces:
-        return {node for node in nodes if any(str(node).startswith(ns) for ns in namespaces)}
-    return {node for node in nodes if not is_external(str(node))}
+        return _in_namespaces(nodes, namespaces)
+    if exclude_external:
+        return {node for node in nodes if not str(node).startswith(EXTERNAL_SHAPE_NAMESPACES)}
+    return nodes
 
 
 def internal_terms(graph: Graph) -> set[URIRef]:
     """Classes and properties the document defines itself."""
-    return _own(graph, _typed(graph, CLASS_TYPES + PROPERTY_TYPES))
+    return _own(graph, _typed(graph, CLASS_TYPES + PROPERTY_TYPES), include_obo=True)
 
 
 def internal_classes(graph: Graph) -> set[URIRef]:
@@ -61,24 +78,23 @@ def internal_properties(graph: Graph) -> set[URIRef]:
 
 def internal_object_properties(graph: Graph) -> set[URIRef]:
     """Object properties the document defines itself."""
-    return _own(graph, _typed(graph, (OWL.ObjectProperty,)))
+    return _own(graph, _typed(graph, (OWL.ObjectProperty,)), exclude_external=False)
 
 
 def internal_datatype_properties(graph: Graph) -> set[URIRef]:
     """Datatype properties the document defines itself."""
-    return _own(graph, _typed(graph, (OWL.DatatypeProperty,)))
+    return _own(graph, _typed(graph, (OWL.DatatypeProperty,)), exclude_external=False)
 
 
 def internal_typed_properties(graph: Graph) -> set[URIRef]:
     """Object and datatype properties the document defines itself."""
-    return _own(graph, _typed(graph, (OWL.ObjectProperty, OWL.DatatypeProperty)))
+    return _own(graph, _typed(graph, (OWL.ObjectProperty, OWL.DatatypeProperty)), exclude_external=False)
 
 
 def internal_concepts(graph: Graph) -> set[URIRef]:
     """SKOS concepts the document defines itself, and none where it declares no ontology."""
-    if not ontology_namespaces(graph):
-        return set()
-    return _own(graph, _typed(graph, (SKOS.Concept,)))
+    namespaces = ontology_namespaces(graph, include_obo=False)
+    return _in_namespaces(_typed(graph, (SKOS.Concept,)), namespaces)
 
 
 SELECTORS: dict[str, Callable[[Graph], set[URIRef]]] = {

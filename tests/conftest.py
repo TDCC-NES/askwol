@@ -21,3 +21,8 @@ def _isolated_usage_db(monkeypatch, tmp_path):
     monkeypatch.setattr(usage, "_DB_PATH", tmp_path / "usage.db")
     monkeypatch.setattr(usage, "_initialised", False)
     monkeypatch.setattr(usage, "_ip_secret", None)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_report_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("ASKWOL_CACHE_DIR", str(tmp_path / "cache"))
