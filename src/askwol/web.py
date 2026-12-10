@@ -64,10 +64,12 @@ from askwol.templates import GUIDE_HTML, UPLOAD_HTML
 from askwol.validation_runner import (
     BUSY_MESSAGE,
     ERROR_MESSAGE,
+    MEMORY_MESSAGE,
     TIMEOUT_MESSAGE,
     ClientDisconnectedError,
     ValidationBusyError,
     ValidationExecutionError,
+    ValidationMemoryError,
     ValidationTimeoutError,
     admit_validation_download,
     run_isolated_validation,
@@ -921,6 +923,10 @@ async def _run_validation(tmp_path: Path, source_name: str, base_uri: str | None
             return _Validated(
                 HTMLResponse(_apply_prefix(_owl_message_html(TIMEOUT_MESSAGE)), status_code=504), None,
             )
+        except ValidationMemoryError:
+            return _Validated(
+                HTMLResponse(_apply_prefix(_owl_message_html(MEMORY_MESSAGE)), status_code=413), None,
+            )
         except ValidationExecutionError:
             return _Validated(
                 HTMLResponse(_apply_prefix(_owl_message_html(ERROR_MESSAGE)), status_code=500), None,
@@ -947,7 +953,7 @@ _API_RESPONSES = {
     },
     413: {
         "model": ApiError,
-        "description": f"Ontology file or JSON request exceeds the size limit of {_API_UPLOAD_LIMIT}",
+        "description": f"Ontology file or JSON request exceeds the size limit of {_API_UPLOAD_LIMIT}, or needs more memory than allowed",
     },
     429: {"model": ApiError, "description": "Too many requests from this client"},
     503: {"model": ApiError, "description": "Too many concurrent validations; retry later"},
@@ -979,6 +985,8 @@ async def _api_validation_response(
             return JSONResponse({"detail": BUSY_MESSAGE}, status_code=503)
         except ValidationTimeoutError:
             return JSONResponse({"detail": TIMEOUT_MESSAGE}, status_code=504)
+        except ValidationMemoryError:
+            return JSONResponse({"detail": MEMORY_MESSAGE}, status_code=413)
         except ValidationExecutionError:
             return JSONResponse({"detail": ERROR_MESSAGE}, status_code=500)
         except ClientDisconnectedError:

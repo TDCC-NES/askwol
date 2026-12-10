@@ -195,6 +195,7 @@ Native Python runs read environment variables, not `.env` files. Docker Compose 
 | `ASKWOL_QUEUE_WAIT` | `30` | Maximum seconds a queued web job waits for a slot. |
 | `ASKWOL_MAX_TRIPLES` | `500000` | Maximum triples per ontology. |
 | `ASKWOL_MAX_NAMESPACES` | `500` | Maximum declared prefixes per ontology. |
+| `ASKWOL_WORKER_MEMORY_MB` | 80% of the container's limit shared between concurrent jobs, else `2048` | Memory one validation may allocate, enforced on Linux; `0` disables the cap. A job that needs more is refused with 413. |
 | `ASKWOL_MAX_IMPORTS` | `200` | Maximum declared imports per ontology. |
 | `ASKWOL_OVERLAP_FETCHES` | `on` | Set to `off` to run the network fetches and the local checks one after another rather than at the same time. |
 | `ASKWOL_USAGE_DB` | `data/usage.db` | Usage database path; Docker uses `/data/usage.db`. |
