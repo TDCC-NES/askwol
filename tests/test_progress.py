@@ -1,16 +1,17 @@
 """Tests for the live step progress shown while a validation runs.
 
 The registry is exercised directly, then end to end through the real
-subprocess path with a tiny fake worker that reports phases on stderr with
-pauses in between, so a concurrent poll can watch the steps go by.
+subprocess path with a tiny fake worker that reports phases on stderr and
+waits for the test between them, so every step can be watched as it arrives.
 """
 
 from __future__ import annotations
 
 import asyncio
+import pathlib
 import sys
 import textwrap
-from contextlib import closing
+from contextlib import closing, suppress
 
 import httpx
 import pytest
@@ -28,21 +29,48 @@ MINIMAL_TTL = (
     b"<http://example.org/test-ontology-minimal> a owl:Ontology .\n"
 )
 
-# Reports every phase the real worker does, 0.4 s apart, then a valid result.
-_PHASED_WORKER = [
+# Reports every phase the real worker does, waiting after each one for the test to let it move on.
+_LOCKSTEP_WORKER = [
     sys.executable,
     "-c",
     textwrap.dedent(
         """
-        import json, sys, time
+        import json, os, sys, time
+        gate = os.environ["ASKWOL_TEST_GATE"]
+        give_up_at = time.monotonic() + 15
         for phase in ("parsing", "imports", "checks", "reasoner", "namespaces", "done"):
-            sys.stderr.write(json.dumps({"phase": phase}) + "\\n")
+            sys.stderr.write(json.dumps({"phase": phase}) + chr(10))
             sys.stderr.flush()
-            time.sleep(0.4)
+            while not os.path.exists(gate + "." + phase):
+                if time.monotonic() > give_up_at:
+                    sys.exit(2)
+                time.sleep(0.001)
         sys.stdout.write(json.dumps({"report": {"file": "x.ttl"}, "mermaid": ""}))
         """
     ),
 ]
+
+
+async def _snapshot_when(client, settled, validation=None, timeout: float = 5.0) -> dict:
+    """Poll the progress endpoint until a snapshot satisfies settled, and return it."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        snapshot = (await client.get("/validate/progress", params={"source": "x.ttl"})).json()
+        if settled(snapshot):
+            return snapshot
+        assert validation is None or not validation.done(), f"the validation ended at {snapshot}"
+        assert asyncio.get_running_loop().time() < deadline, f"progress stopped at {snapshot}"
+        await asyncio.sleep(0.005)
+
+
+async def _finish(validation, gate_dir: pathlib.Path) -> None:
+    """Let a gated worker run to the end, and stop the request if it is still waiting."""
+    for phase in (*progress.UPLOAD_FLOW, "done"):
+        (gate_dir / f"gate.{phase}").touch()
+    if not validation.done():
+        validation.cancel()
+    with suppress(asyncio.CancelledError):
+        await validation
 
 
 @pytest.fixture(autouse=True)
@@ -135,17 +163,30 @@ def test_registry_is_bounded(monkeypatch):
     assert len(progress._latest) <= 3
 
 
+async def _tracked_request(started: asyncio.Event, release: asyncio.Event) -> None:
+    """Hold one tracked request open until release is set."""
+    try:
+        with progress.track(IP, "a.ttl", steps=progress.UPLOAD_FLOW):
+            started.set()
+            await release.wait()
+    finally:
+        started.set()
+
+
 @pytest.mark.asyncio
 async def test_a_newer_request_for_the_same_source_is_not_clobbered_by_an_older_one_finishing():
-    async def request(hold: float) -> None:
-        with progress.track(IP, "a.ttl", steps=progress.UPLOAD_FLOW):
-            await asyncio.sleep(hold)
+    older_started, older_release = asyncio.Event(), asyncio.Event()
+    newer_started, newer_release = asyncio.Event(), asyncio.Event()
 
-    older = asyncio.create_task(request(0.2))
-    await asyncio.sleep(0.05)
-    newer = asyncio.create_task(request(0.6))
+    older = asyncio.create_task(_tracked_request(older_started, older_release))
+    await asyncio.wait_for(older_started.wait(), timeout=5)
+    newer = asyncio.create_task(_tracked_request(newer_started, newer_release))
+    await asyncio.wait_for(newer_started.wait(), timeout=5)
+
+    older_release.set()
     await older
     assert progress.snapshot(IP, "a.ttl")["state"] == "running"
+    newer_release.set()
     await newer
 
 
@@ -190,16 +231,19 @@ def test_other_worker_processes_only_see_the_callers_own_job():
 
 @pytest.mark.asyncio
 async def test_an_older_request_finishing_does_not_erase_a_newer_ones_shared_state():
-    async def request(hold: float) -> None:
-        with progress.track(IP, "a.ttl", steps=progress.UPLOAD_FLOW):
-            await asyncio.sleep(hold)
+    older_started, older_release = asyncio.Event(), asyncio.Event()
+    newer_started, newer_release = asyncio.Event(), asyncio.Event()
 
-    older = asyncio.create_task(request(0.2))
-    await asyncio.sleep(0.05)
-    newer = asyncio.create_task(request(0.6))
+    older = asyncio.create_task(_tracked_request(older_started, older_release))
+    await asyncio.wait_for(older_started.wait(), timeout=5)
+    newer = asyncio.create_task(_tracked_request(newer_started, newer_release))
+    await asyncio.wait_for(newer_started.wait(), timeout=5)
+
+    older_release.set()
     await older
     progress._latest.clear()  # as seen from another worker process
     assert progress.snapshot(IP, "a.ttl")["state"] == "running"
+    newer_release.set()
     await newer
 
 
@@ -255,20 +299,27 @@ async def test_progress_endpoint_is_not_rate_limited(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_progress_follows_a_real_worker_through_its_steps(monkeypatch):
-    monkeypatch.setattr(runner, "WORKER_CMD", _PHASED_WORKER)
+async def test_progress_follows_a_real_worker_through_its_steps(monkeypatch, tmp_path):
+    gate = tmp_path / "gate"
+    monkeypatch.setenv("ASKWOL_TEST_GATE", str(gate))
+    monkeypatch.setattr(runner, "WORKER_CMD", _LOCKSTEP_WORKER)
     seen: list[dict] = []
 
     async with _client() as client:
         validation = asyncio.create_task(
             client.post("/validate", files={"file": ("x.ttl", MINIMAL_TTL, "text/turtle")})
         )
-        while not validation.done():
-            r = await client.get("/validate/progress", params={"source": "x.ttl"})
-            seen.append(r.json())
-            await asyncio.sleep(0.1)
-        response = await validation
-        after = (await client.get("/validate/progress", params={"source": "x.ttl"})).json()
+        try:
+            for step, phase in enumerate(progress.UPLOAD_FLOW, start=1):
+                seen.append(await _snapshot_when(
+                    client, lambda s, step=step: s.get("step") == step, validation,
+                ))
+                (tmp_path / f"gate.{phase}").touch()
+            (tmp_path / "gate.done").touch()
+            response = await validation
+            after = (await client.get("/validate/progress", params={"source": "x.ttl"})).json()
+        finally:
+            await _finish(validation, tmp_path)
 
     assert response.status_code == 200
     running = [s for s in seen if s["state"] == "running"]
@@ -282,24 +333,27 @@ async def test_progress_follows_a_real_worker_through_its_steps(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_progress_is_scoped_to_the_caller(monkeypatch):
-    monkeypatch.setattr(runner, "WORKER_CMD", _PHASED_WORKER)
+async def test_progress_is_scoped_to_the_caller(monkeypatch, tmp_path):
+    gate = tmp_path / "gate"
+    monkeypatch.setenv("ASKWOL_TEST_GATE", str(gate))
+    monkeypatch.setattr(runner, "WORKER_CMD", _LOCKSTEP_WORKER)
 
     async with _client() as client:
         validation = asyncio.create_task(
             client.post("/validate", files={"file": ("x.ttl", MINIMAL_TTL, "text/turtle")})
         )
-        await asyncio.sleep(0.5)
-        mine = (await client.get("/validate/progress", params={"source": "x.ttl"})).json()
-        # Behind the proxy the client address comes from X-Forwarded-For.
-        someone_else = (
-            await client.get(
-                "/validate/progress",
-                params={"source": "x.ttl"},
-                headers={"x-forwarded-for": "198.51.100.9"},
-            )
-        ).json()
-        await validation
+        try:
+            mine = await _snapshot_when(client, lambda s: s["state"] == "running", validation)
+            # Behind the proxy the client address comes from X-Forwarded-For.
+            someone_else = (
+                await client.get(
+                    "/validate/progress",
+                    params={"source": "x.ttl"},
+                    headers={"x-forwarded-for": "198.51.100.9"},
+                )
+            ).json()
+        finally:
+            await _finish(validation, tmp_path)
 
     assert mine["state"] == "running"
     assert someone_else == {"state": "waiting"}

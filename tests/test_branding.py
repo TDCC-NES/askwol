@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from askwol import branding, web
 from askwol.models import ValidationReport
+from askwol.pipeline import run_full_validation
 from askwol.report_html import render_report
 
 
@@ -89,10 +90,18 @@ def test_static_urls_are_prefixed_behind_a_sub_path(client, monkeypatch):
     assert 'content="https://lod-4tu.tudelft.nl/askwol/static/wollie-og.png"' in html
 
 
+async def _validate_in_process(tmp_path, display_name, *, kind, base_uri=None):
+    """Validate without a worker process, since this test is about the page's assets."""
+    return await run_full_validation(
+        tmp_path, display_name=display_name, base_uri=base_uri, skip_resolution=True,
+    )
+
+
 @pytest.mark.parametrize("root_path", ["", "/askwol"])
 def test_report_loads_mermaid_from_the_app(root_path, monkeypatch):
     monkeypatch.setattr(web, "ROOT_PATH", root_path)
     monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 0)
+    monkeypatch.setattr(web, "run_isolated_validation", _validate_in_process)
     ontology = b"""\
 @prefix : <urn:askwol:example:> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .

@@ -1,5 +1,6 @@
 """Blocking syntax errors retain reliable parser details across interfaces."""
 
+import asyncio
 import json
 from io import BytesIO
 from xml.sax import SAXParseException
@@ -146,12 +147,13 @@ async def test_upload_api_preserves_diagnostics_through_real_worker(monkeypatch)
     monkeypatch.setattr(web, "RATE_LIMIT_MAX_REQUESTS", 0)
     monkeypatch.setattr(validation_runner, "_validation_slots_in_use", 0)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://test") as client:
-        responses = []
-        for compact in (False, True):
-            responses.append(await client.post(
+        responses = await asyncio.gather(*(
+            client.post(
                 "/api/validate", params={"compact": str(compact).lower()},
                 files={"file": ("user-ontology.ttl", MALFORMED_TURTLE.encode(), "text/turtle")},
-            ))
+            )
+            for compact in (False, True)
+        ))
     assert [response.status_code for response in responses] == [422, 422]
     full, compact = [response.json() for response in responses]
     assert compact["input_error"] == full["input_error"]

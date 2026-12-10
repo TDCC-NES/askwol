@@ -10,6 +10,7 @@ that must be spawned, awaited, and killed exactly like the real worker.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 import tempfile
 from pathlib import Path
@@ -49,6 +50,36 @@ def _clean_isolation_state(monkeypatch):
     runner._pending_downloads = 0
 
 
+async def _wait_until(predicate, timeout: float = 5.0) -> None:
+    """Hand the event loop back until predicate holds."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline, "timed out waiting for the condition"
+        await asyncio.sleep(0.002)
+
+
+def _capture_spawns(monkeypatch) -> list:
+    """Collect every worker process the runner spawns, so a test can wait for the real spawn."""
+    spawned: list = []
+    real_create = asyncio.create_subprocess_exec
+
+    async def capture(*args, **kwargs):
+        proc = await real_create(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", capture)
+    return spawned
+
+
+async def _stop_request(task) -> None:
+    """Stop a request still in flight, so a failed assertion leaves no worker behind."""
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
 async def _post_file(client: httpx.AsyncClient, path: str, content: bytes = MINIMAL_TTL):
     return await client.post(path, files={"file": ("x.ttl", content, "text/turtle")})
 
@@ -69,7 +100,7 @@ async def test_real_worker_preserves_structured_html_input_error():
 @pytest.mark.asyncio
 async def test_timeout_cleans_up_and_allows_next_validation(monkeypatch):
     monkeypatch.setattr(runner, "WORKER_CMD", _SLEEP_FOREVER_CMD)
-    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 1.0)
+    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 0.15)
 
     real_create_subprocess_exec = asyncio.create_subprocess_exec
     spawned: list[asyncio.subprocess.Process] = []
@@ -110,7 +141,7 @@ async def test_timeout_cleans_up_and_allows_next_validation(monkeypatch):
 @pytest.mark.asyncio
 async def test_api_hanging_validation_returns_504(monkeypatch):
     monkeypatch.setattr(runner, "WORKER_CMD", _SLEEP_FOREVER_CMD)
-    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 1.0)
+    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 0.15)
 
     async with httpx.AsyncClient(transport=ASGITransport(app=web.app), base_url="http://test") as client:
         r = await _post_file(client, "/api/validate")
@@ -122,46 +153,53 @@ async def test_api_hanging_validation_returns_504(monkeypatch):
 @pytest.mark.asyncio
 async def test_health_and_normal_pages_stay_responsive_during_a_hang(monkeypatch):
     monkeypatch.setattr(runner, "WORKER_CMD", _SLEEP_FOREVER_CMD)
-    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 2.0)
+    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 0.5)
+    spawned = _capture_spawns(monkeypatch)
 
     async with httpx.AsyncClient(transport=ASGITransport(app=web.app), base_url="http://test") as client:
         hang_task = asyncio.create_task(_post_file(client, "/validate"))
-        await asyncio.sleep(0.3)  # let the hang actually start and occupy its slot
+        try:
+            await _wait_until(lambda: bool(spawned))
 
-        health = await asyncio.wait_for(client.get("/health"), timeout=2)
-        assert health.status_code == 200
-        assert health.json() == {"status": "ok"}
+            health = await asyncio.wait_for(client.get("/health"), timeout=2)
+            assert health.status_code == 200
+            assert health.json() == {"status": "ok"}
 
-        home = await asyncio.wait_for(client.get("/"), timeout=2)
-        assert home.status_code == 200
+            home = await asyncio.wait_for(client.get("/"), timeout=2)
+            assert home.status_code == 200
 
-        # Let the real timeout resolve the hang cleanly (kills the child,
-        # releases the slot) instead of cancelling it out from under it.
-        hang_response = await hang_task
-        assert hang_response.status_code == 504
+            # Let the real timeout resolve the hang cleanly (kills the child,
+            # releases the slot) instead of cancelling it out from under it.
+            hang_response = await hang_task
+            assert hang_response.status_code == 504
+        finally:
+            await _stop_request(hang_task)
 
 
 @pytest.mark.asyncio
 async def test_excess_concurrent_validations_return_503_immediately(monkeypatch):
     monkeypatch.setattr(runner, "WORKER_CMD", _SLEEP_FOREVER_CMD)
-    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 2.0)
+    monkeypatch.setattr(runner, "VALIDATION_TIMEOUT", 0.5)
     monkeypatch.setattr(runner, "MAX_CONCURRENT_VALIDATIONS", 1)
     monkeypatch.setattr(runner, "MAX_QUEUED_VALIDATIONS", 0)
 
     async with httpx.AsyncClient(transport=ASGITransport(app=web.app), base_url="http://test") as client:
         first_task = asyncio.create_task(_post_file(client, "/validate"))
-        await asyncio.sleep(0.3)  # let the first request occupy the only slot
+        try:
+            await _wait_until(lambda: runner._validation_slots_in_use == 1)
 
-        started = asyncio.get_event_loop().time()
-        second = await _post_file(client, "/validate")
-        elapsed = asyncio.get_event_loop().time() - started
+            started = asyncio.get_event_loop().time()
+            second = await _post_file(client, "/validate")
+            elapsed = asyncio.get_event_loop().time() - started
 
-        assert second.status_code == 503
-        assert "Wol is busy" in second.text
-        assert elapsed < 1.0, "excess job should be rejected immediately, not queued"
+            assert second.status_code == 503
+            assert "Wol is busy" in second.text
+            assert elapsed < 1.0, "excess job should be rejected immediately, not queued"
 
-        first_response = await first_task
-        assert first_response.status_code == 504
+            first_response = await first_task
+            assert first_response.status_code == 504
+        finally:
+            await _stop_request(first_task)
 
 
 @pytest.mark.asyncio
