@@ -953,7 +953,7 @@ _API_RESPONSES = {
     },
     413: {
         "model": ApiError,
-        "description": f"Ontology file or JSON request exceeds the size limit of {_API_UPLOAD_LIMIT}",
+        "description": f"Ontology file or JSON request exceeds the size limit of {_API_UPLOAD_LIMIT}, or needs more memory than allowed",
     },
     429: {"model": ApiError, "description": "Too many requests from this client"},
     503: {"model": ApiError, "description": "Too many concurrent validations; retry later"},

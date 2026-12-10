@@ -45,7 +45,7 @@ _STATUS_NOTES = {
     "200": "OK, validation completed",
     "400": "bad request, missing or unusable input",
     "401": "unauthorised stats access",
-    "413": "upload or fetched content exceeded the size limit",
+    "413": "content too large or validation ran out of memory",
     "415": "URL didn't return recognised RDF content",
     "422": "ontology could not be parsed or fetched",
     "429": "rate limited, too many requests in a short time",
