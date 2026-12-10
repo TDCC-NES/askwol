@@ -35,7 +35,7 @@ _SLOW_THEN_OK_CMD = [
     sys.executable,
     "-c",
     (
-        "import json, sys, time; time.sleep(0.6); "
+        "import json, sys, time; time.sleep(0.08); "
         "sys.stdout.write(json.dumps({'report': {'file': 'x.ttl'}, 'mermaid': ''}))"
     ),
 ]
@@ -43,7 +43,7 @@ _SLOW_THEN_OK_CMD = [
 
 @pytest.fixture(autouse=True)
 def _fast_polling_and_clean_state(monkeypatch):
-    monkeypatch.setattr(runner, "DISCONNECT_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(runner, "DISCONNECT_POLL_SECONDS", 0.01)
     # These tests send many requests from one address; keep them out of the
     # rate-limit budget that other test modules share.
     monkeypatch.setattr(web, "_rate_limit_buckets", {})
@@ -71,7 +71,7 @@ async def _wait_until(predicate, timeout: float = 5.0) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while not predicate():
         assert asyncio.get_running_loop().time() < deadline, "timed out waiting for condition"
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.005)
 
 
 def _job_outcomes() -> list[str]:
@@ -132,8 +132,10 @@ class _FakeRequest:
     def __init__(self) -> None:
         self.gone = False
         self.broken = False
+        self.polls = 0
 
     async def is_disconnected(self) -> bool:
+        self.polls += 1
         if self.broken:
             raise RuntimeError("cannot tell")
         return self.gone
@@ -141,11 +143,13 @@ class _FakeRequest:
 
 @pytest.mark.asyncio
 async def test_work_result_is_returned_while_the_client_stays():
+    request = _FakeRequest()
+
     async def work():
-        await asyncio.sleep(0.2)  # several polls
+        await _wait_until(lambda: request.polls >= 3)
         return "report"
 
-    assert await runner.unless_client_disconnects(_FakeRequest(), work()) == "report"
+    assert await runner.unless_client_disconnects(request, work()) == "report"
 
 
 @pytest.mark.asyncio
@@ -159,7 +163,7 @@ async def test_work_is_cancelled_and_cleaned_up_when_the_client_leaves():
             started.set()
             await asyncio.sleep(30)
         except asyncio.CancelledError:
-            await asyncio.sleep(0.1)  # cleanup that takes a moment, e.g. stopping a worker
+            await asyncio.sleep(0.02)  # cleanup that takes a moment, e.g. stopping a worker
             cleaned_up.append(True)
             raise
 
@@ -186,7 +190,7 @@ async def test_a_broken_disconnect_check_does_not_cancel_valid_work():
     request.broken = True
 
     async def work():
-        await asyncio.sleep(0.2)
+        await _wait_until(lambda: request.polls >= 1)
         return "report"
 
     assert await runner.unless_client_disconnects(request, work()) == "report"

@@ -1,7 +1,10 @@
 """Tests for shared IRI helpers in iri_utils.py."""
 
 import pytest
+import functools
+
 from rdflib import Graph, URIRef
+from rdflib.plugins.sparql import prepareQuery
 from rdflib.namespace import OWL, RDF, SH, SKOS
 
 from askwol.iri_utils import EXTERNAL_NAMESPACES, ontology_namespaces
@@ -35,6 +38,17 @@ def test_ontology_namespaces_keeps_existing_fragment_namespace():
     assert ontology_namespaces(g) == {"https://example.org/onto#"}
 
 
+@functools.cache
+def _target_queries() -> tuple:
+    """Custom-target queries from the bundled shapes, parsed once for every parametrisation."""
+    queries = []
+    for filename in ("term_inventory.ttl", "definition_documentation.ttl", "non_ontology_terms.ttl"):
+        shapes = Graph().parse(SHAPES_DIR / filename, format="turtle")
+        # Constraint queries use $this; only the custom targets select ?this.
+        queries += [prepareQuery(str(q)) for q in shapes.objects(None, SH.select) if "SELECT DISTINCT ?this" in str(q)]
+    return tuple(queries)
+
+
 @pytest.mark.parametrize("ontology_iri, own_terms", [
     ("https://example.org/onto", {"https://example.org/onto#Term", "https://example.org/onto/Term"}),
     ("https://example.org/onto#", {"https://example.org/onto#Term"}),
@@ -54,12 +68,8 @@ def test_standalone_shape_targets_use_the_same_bounded_scope(ontology_iri, own_t
             graph.add((URIRef(term), RDF.type, role))
 
     assert {term for term in terms if any(term.startswith(ns) for ns in ontology_namespaces(graph))} == own_terms
-    for filename in ("term_inventory.ttl", "definition_documentation.ttl", "non_ontology_terms.ttl"):
-        shapes = Graph().parse(SHAPES_DIR / filename, format="turtle")
-        for query in shapes.objects(None, SH.select):
-            # Constraint queries use $this; only the custom targets select ?this.
-            if "SELECT DISTINCT ?this" in str(query):
-                assert {str(row[0]) for row in graph.query(str(query))} == own_terms
+    for query in _target_queries():
+        assert {str(row[0]) for row in graph.query(query)} == own_terms
 
 
 def test_documentation_fallback_matches_the_shared_external_vocabulary_list():
