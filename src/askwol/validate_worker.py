@@ -29,26 +29,31 @@ CONTAINER_MEMORY_SHARE = 0.8
 
 
 def _container_memory_limit() -> int:
-    """The memory limit of this process's group."""
-    candidates: list[Path] = []
+    """The tightest readable memory limit for this process's cgroup."""
+    unified = Path("/sys/fs/cgroup"), "memory.max"
+    legacy = Path("/sys/fs/cgroup/memory"), "memory.limit_in_bytes"
+    candidates = {mount / filename for mount, filename in (unified, legacy)}
     with suppress(OSError):
         for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
             parts = line.split(":", 2)
             if len(parts) != 3:
                 continue
             _ident, controllers, group = parts
-            group = group.lstrip("/")
             if not controllers:
-                candidates.append(Path("/sys/fs/cgroup") / group / "memory.max")
+                mount, filename = unified
             elif "memory" in controllers.split(","):
-                candidates.append(Path("/sys/fs/cgroup/memory") / group / "memory.limit_in_bytes")
-    candidates.append(Path("/sys/fs/cgroup/memory.max"))
-    candidates.append(Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
-    seen: set[Path] = set()
+                mount, filename = legacy
+            else:
+                continue
+
+            group_path = mount / group.lstrip("/")
+            for directory in (group_path, *group_path.parents):
+                if directory == mount:
+                    break
+                candidates.add(directory / filename)
+
+    limits: list[int] = []
     for path in candidates:
-        if path in seen:
-            continue
-        seen.add(path)
         try:
             raw = path.read_text(encoding="utf-8").strip()
         except OSError:
@@ -60,8 +65,8 @@ def _container_memory_limit() -> int:
         except ValueError:
             continue
         if 0 < limit < 1 << 50:
-            return limit
-    return 0
+            limits.append(limit)
+    return min(limits, default=0)
 
 
 def _memory_ceiling() -> int:

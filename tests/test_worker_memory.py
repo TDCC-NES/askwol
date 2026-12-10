@@ -131,6 +131,33 @@ def test_cgroup_v1_limit_under_the_group_path(cgroup_tree):
     assert worker._container_memory_limit() == 3 * GIB
 
 
+@pytest.mark.parametrize(
+    ("membership", "mount", "filename", "unlimited"),
+    [
+        ("0::", "/sys/fs/cgroup", "memory.max", "max"),
+        ("12:memory:", "/sys/fs/cgroup/memory", "memory.limit_in_bytes", "9223372036854771712"),
+    ],
+    ids=["cgroup-v2", "cgroup-v1"],
+)
+@pytest.mark.parametrize(
+    ("group_limit", "expected"),
+    [(None, 768 * MIB), (2 * GIB, 768 * MIB), (512 * MIB, 512 * MIB)],
+    ids=["unlimited-child", "tighter-parent", "tighter-child"],
+)
+def test_nested_cgroups_use_the_tightest_limit(
+    cgroup_tree, monkeypatch, membership, mount, filename, unlimited, group_limit, expected,
+):
+    cgroup_tree({
+        "/proc/self/cgroup": f"{membership}/docker/abc/workers\n",
+        f"{mount}/{filename}": unlimited,
+        f"{mount}/docker/abc/{filename}": str(768 * MIB),
+        f"{mount}/docker/abc/workers/{filename}": unlimited if group_limit is None else str(group_limit),
+    })
+    monkeypatch.setattr(worker, "MAX_CONCURRENT_VALIDATIONS", 2)
+    assert worker._container_memory_limit() == expected
+    assert worker._memory_ceiling() == int(expected * 0.8 / 2)
+
+
 def test_root_limit_is_read_without_proc(cgroup_tree):
     cgroup_tree({"/sys/fs/cgroup/memory.max": str(GIB)})
     assert worker._container_memory_limit() == GIB
